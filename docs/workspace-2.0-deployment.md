@@ -74,3 +74,13 @@ Apply `20261129105000_workspace_marketing_integrity.sql` after Patch 2. The publ
 Marketing dispatch stays disabled. Staff can record documented customer withdrawals and contact suppressions. Staff cannot create promotional opt-in. Verified grants require customer evidence tied to the channel and the exact contact point and value. Old unsupported grants remain in history and confer no eligibility. Existing global suppressions remain in force until explicitly lifted. Transactional outbox rules are unchanged.
 
 Dashboard dates use Australia/Sydney. Unique customers and enquiries count distinct identifiers within the selected enquiry cohort. Follow-ups and stage counts describe the current state of those leads. Proposal counts use creation, issue or acceptance dates as labelled. Booking counts use provisioning, confirmation or cancellation dates. Ledger counts use received or completed dates and retain transactions associated with cancelled bookings. Outstanding is the current balance of selected active bookings. Amounts stay in their original currencies. Funnel rates count distinct cohort enquiries with at least one active confirmed or completed booking, divided by cohort enquiries. Sales values and booking counts are separate from the enquiry-based rates.
+
+## Patch 4 agency terms
+
+Apply `20261129110000_workspace_agency_compensation.sql` after Patch 3. Active agency referrals are captured as unverified. Staff review the association with a recorded reason before the proposal or booking. Accepted proposals carry their agency attribution into the booking. Existing associations without review evidence remain historical and unverified.
+
+Effective dates use Sydney calendar days. The start date is inclusive and the end date is exclusive. A product-specific agreement takes precedence over the default for that partner, and overlaps for the same partner and product scope are rejected. New agreements use AUD. A legacy percentage is preserved and remains pending if its commercial basis is unspecified. An explicitly configured agreed-total basis uses integer minor units and rounds down to the nearest minor unit.
+
+Provisional bookings create no compensation. Confirmation snapshots the effective terms and computes an estimate where sufficient evidence exists. All newly calculated values remain pending review. Refunds and cancellations add review flags and preserve the calculation and historical payment state. The zero-net-receipts booking cancellation guard still applies.
+
+See [production readiness](production-release-readiness.md) for the coordinated rollout, recoverability checks, and read-only inventory.

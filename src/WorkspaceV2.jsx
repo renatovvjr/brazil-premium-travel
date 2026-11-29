@@ -9,6 +9,7 @@ import WorkspaceLeadSelector from './WorkspaceLeadSelector'
 import WorkspaceProposals from './WorkspaceProposals'
 import WorkspaceReporting from './WorkspaceReporting'
 import WorkspaceMarketing from './WorkspaceMarketing'
+import WorkspaceAgencies from './WorkspaceAgencies'
 import { sydneyDay } from './lib/workspaceReporting'
 import { amountInMinorUnits, departureLabel, eligibleDeparture, leadOptions, minorUnitsInput, pricingBases, remainingPlaces } from './lib/workspaceQuotes'
 
@@ -28,7 +29,7 @@ function requestIdFor(request, values) {
 
 const emptyData = {
   products: [], departures: [], offers: [], customers: [], contacts: [], leads: [], enquiries: [], legacyEnquiries: [], interactions: [], proposals: [],
-  bookings: [], passengers: [], finances: [], payments: [], refunds: [], priceSnapshots: [], agencies: [], commissions: [],
+  bookings: [], passengers: [], finances: [], payments: [], refunds: [], priceSnapshots: [], agencies: [], agreements: [], commissions: [],
   consent: [], tags: [], marketingEligibility: [], campaigns: [], suppressions: [],
 }
 
@@ -90,7 +91,7 @@ export default function WorkspaceV2() {
       ['offers', 'workspace_offers', 'id, departure_id, code, currency, price_minor, pricing_basis, valid_from, valid_until, status'],
       ['customers', 'crm_customers', 'id, display_name, country_of_residence, city, lifecycle_status, created_at'],
       ['contacts', 'crm_customer_contact_points', 'id, customer_id, kind, value, is_primary, active'],
-      ['leads', 'crm_leads', 'id, customer_id, product_id, submission_id, departure_id, agency_partner_id, marketing_campaign_id, source, campaign, status, assigned_admin_id, follow_up_at, utm_source, utm_medium, utm_term, utm_content, referrer, created_at'],
+      ['leads', 'crm_leads', 'id, customer_id, product_id, submission_id, departure_id, agency_partner_id, entry_agency_partner_id, referral_reviewed_at, marketing_campaign_id, source, campaign, status, assigned_admin_id, follow_up_at, utm_source, utm_medium, utm_term, utm_content, referrer, created_at'],
       ['enquiries', 'workspace_form_submissions', 'id, reference, form_type, customer_id, product_id, received_at, attribution, submitted_name:payload->>fullName, submitted_email:payload->>email'],
       ['legacyEnquiries', 'workspace_legacy_enquiry_identity', 'id, submitted_name, received_at', true],
       ['interactions', 'crm_interactions', 'id, customer_id, lead_id, interaction_type, occurred_at, summary, created_at'],
@@ -102,7 +103,8 @@ export default function WorkspaceV2() {
       ['refunds', 'workspace_refunds', 'id, booking_id, reference, amount_minor:amount_minor::text, currency, status, reason, requested_at, completed_at'],
       ['priceSnapshots', 'workspace_booking_price_snapshots', 'id, booking_id, agreed_price_minor, currency, source, reason, created_at'],
       ['agencies', 'workspace_agency_partners', 'id, code, legal_name, trading_name, contact_name, contact_email, contact_phone, country, default_commission_bps, status, notes'],
-      ['commissions', 'workspace_agency_commissions', 'id, booking_id, agency_partner_id, commission_bps, commission_amount_minor, currency, status, paid_at'],
+      ['agreements', 'workspace_agency_agreements', 'id, agency_partner_id, product_id, compensation_model, rate_bps, amount_minor, currency, calculation_basis, effective_from, effective_until, reason'],
+      ['commissions', 'workspace_agency_commissions', 'id, booking_id, agency_partner_id, commission_bps, commission_amount_minor, currency, status, paid_at, snapshot_at, compensation_model, negotiated_bps, negotiated_amount_minor, snapshot_currency, eligible_passengers, calculated_amount_minor, review_reason, cancellation_review_at, refund_review_at'],
       ['consent', 'crm_marketing_consent_events', 'id, customer_id, channel, action, source, occurred_at'],
       ['tags', 'crm_customer_tags', 'id, customer_id, tag, active, created_at'],
       ['marketingEligibility', 'crm_marketing_eligibility', 'customer_id, contact_point_id, channel, latest_consent, suppressed, eligible'],
@@ -159,7 +161,7 @@ export default function WorkspaceV2() {
       {tab === 'catalog' && <Catalog data={data} search={search} reload={load}/>}
       {tab === 'proposals' && <WorkspaceProposals data={data} search={search} reload={load} openBooking={setSelectedBookingId} Card={Card} Table={Table}/>}
       {tab === 'bookings' && <Bookings data={data} search={search} reload={load} open={setSelectedBookingId}/>}
-      {tab === 'agencies' && <Agencies data={data} search={search} reload={load}/>}
+      {tab === 'agencies' && <WorkspaceAgencies data={data} search={search} reload={load} Table={Table} History={History} RecordEditor={RecordEditor}/>}
       {tab === 'marketing' && <WorkspaceMarketing data={data} search={search} reload={load} Card={Card} Table={Table} RecordEditor={RecordEditor}/>}
     </div>
     {selectedLead && <LeadPanel lead={selectedLead} data={data} currentAdminId={profile.id} close={() => setSelectedLeadId(null)} reload={load}/>}
@@ -521,61 +523,6 @@ function Bookings({ data, search, reload, open }) {
   return <div className="space-y-6"><Card><h2 className="text-xl font-semibold">Create provisional booking</h2><form onSubmit={create} className="mt-4 grid gap-3 md:grid-cols-4"><WorkspaceLeadSelector options={leadOptions(data, available)} value={form.leadId} onChange={(leadId) => setForm({ ...form, leadId })}/><input required min="0" step="0.01" type="number" className="field" placeholder="Agreed price AUD" value={form.price} onChange={(e) => setForm({...form, price:e.target.value})}/><input required min="1" max="99" type="number" className="field" value={form.passengers} onChange={(e) => setForm({...form, passengers:e.target.value})}/><button className="gold-button justify-center">Create booking</button></form></Card><Table heads={['Reference', 'Customer', 'Product', 'Status', 'Agreed', 'Received', 'Outstanding', '']} rows={rows.map((booking) => { const finance=data.finances.find((item)=>item.booking_id===booking.id); return [booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name, title(booking.status), money(booking.agreed_price_minor, booking.currency), money(finance?.net_received_minor, booking.currency), money(finance?.outstanding_minor, booking.currency), <button onClick={()=>open(booking.id)} className="table-action">Manage</button>] })}/></div>
 }
 
-function Agencies({ data, search, reload }) {
-  const [selectedId, setSelectedId] = useState(null)
-  const [filter, setFilter] = useState('')
-  const partner = byId(data.agencies, selectedId)
-  const partners = data.agencies.filter((item) => includes(search, item.code, item.legal_name, item.contact_email, item.country))
-  const commissions = data.commissions.filter((item) => (!filter || item.agency_partner_id === filter) &&
-    includes(search, byId(data.agencies, item.agency_partner_id)?.legal_name, byId(data.bookings, item.booking_id)?.reference, item.status))
-
-  async function reconcile(item, status) {
-    const paid_at = status === 'paid' ? new Date().toISOString() : null
-    const { error } = await supabase.from('workspace_agency_commissions')
-      .update({ status, paid_at }).eq('id', item.id).eq('status', item.status).select('id').single()
-    if (error) alert(error.message)
-    else reload()
-  }
-
-  return <div className="space-y-6">
-    <button className="gold-button" onClick={() => setSelectedId('new')}>Add agency partner</button>
-    <Table heads={['Code', 'Agency', 'Contact', 'Rate', 'Status', 'Referrals', 'Bookings', '']} rows={partners.map((item) => [
-      item.code, item.trading_name || item.legal_name, [item.contact_name, item.contact_email, item.contact_phone].filter(Boolean).join(' · '),
-      (item.default_commission_bps / 100).toFixed(2) + '%', title(item.status),
-      data.leads.filter((lead) => lead.agency_partner_id === item.id).length,
-      data.bookings.filter((booking) => booking.agency_partner_id === item.id).length,
-      <button className="table-action" onClick={() => setSelectedId(item.id)}>Manage</button>,
-    ])}/>
-    <select className="field !w-auto" aria-label="Commission agency" value={filter} onChange={(e) => setFilter(e.target.value)}>
-      <option value="">Commissions for all agencies</option>{data.agencies.map((item) => <option key={item.id} value={item.id}>{item.legal_name}</option>)}
-    </select>
-    <Table heads={['Booking', 'Agency', 'Rate snapshot', 'Amount', 'Payment status', 'Paid date']} rows={commissions.map((item) => [
-      byId(data.bookings, item.booking_id)?.reference, byId(data.agencies, item.agency_partner_id)?.legal_name,
-      (item.commission_bps / 100).toFixed(2) + '%', money(item.commission_amount_minor, item.currency),
-      <select className="field" aria-label="Commission status" value={item.status} onChange={(e) => reconcile(item, e.target.value)}>
-        {['estimated', 'approved', 'payable', 'paid', 'cancelled'].map((status) => <option key={status} value={status}>{title(status)}</option>)}
-      </select>, date(item.paid_at),
-    ])}/>
-    {selectedId && <Drawer title={partner?.legal_name || 'New agency'} subtitle="Referral and commission settings" close={() => setSelectedId(null)}>
-      <RecordEditor key={selectedId} record={partner && { ...partner, commission: partner.default_commission_bps / 100 }} table="workspace_agency_partners" fields={[
-        ['code', 'Referral code', 'required'], ['legal_name', 'Agency name', 'required'], ['trading_name', 'Trading name'],
-        ['contact_name', 'Contact person'], ['contact_email', 'Email', 'email'], ['contact_phone', 'Telephone', 'tel'],
-        ['country', 'Country'], ['status', 'Partner status', ['prospect', 'active', 'suspended', 'inactive']],
-        ['commission', 'Commission percentage', { type: 'number', min: 0, max: 100, step: '0.01', required: true }],
-        ['notes', 'Internal notes', 'long'],
-      ]} defaults={{ status: 'active' }} reload={async () => { await reload(); setSelectedId(null) }} transform={({ commission, ...values }) => ({
-        ...values, code: values.code?.toLowerCase(), default_commission_bps: Math.round(Number(commission) * 100),
-      })}/>
-      {partner && <>
-        <History title="Referred leads" rows={data.leads.filter((lead) => lead.agency_partner_id === partner.id).map((lead) =>
-          [byId(data.customers, lead.customer_id)?.display_name, byId(data.products, lead.product_id)?.name, title(lead.status)].join(' · '))}/>
-        <History title="Associated bookings" rows={data.bookings.filter((booking) => booking.agency_partner_id === partner.id).map((booking) =>
-          [booking.reference, title(booking.status), money(booking.agreed_price_minor, booking.currency)].join(' · '))}/>
-      </>}
-    </Drawer>}
-  </div>
-}
-
 function LeadPanel({ lead, data, close, ...props }) {
   const customer = byId(data.customers, lead.customer_id)
   const enquiry = byId(data.enquiries, lead.submission_id)
@@ -593,21 +540,36 @@ function LeadPanel({ lead, data, close, ...props }) {
 
 function LeadPanelContent({ lead, data, currentAdminId, reload }) {
   const [draft, setDraft] = useState(() => ({
-    status: lead.status, followUp: sydneyDay(lead.follow_up_at) || '', agencyId: lead.agency_partner_id || '',
+    status: lead.status, followUp: sydneyDay(lead.follow_up_at) || '',
   }))
   const [saved, setSaved] = useState(draft)
   const [note, setNote] = useState('')
-  const { status, followUp, agencyId } = draft
+  const [agencyId, setAgencyId] = useState(lead.agency_partner_id || '')
+  const [agencyReason, setAgencyReason] = useState('')
+  const [agencyError, setAgencyError] = useState('')
+  const { status, followUp } = draft
   const runAction = useDrawerAction()
-  useDrawerDraft(note !== '' || status !== saved.status || followUp !== saved.followUp || agencyId !== saved.agencyId)
+  useDrawerDraft(note !== '' || status !== saved.status || followUp !== saved.followUp || agencyId !== (lead.agency_partner_id || '') || agencyReason !== '')
   const saveStatus = () => runAction(async () => {
     const { error } = await supabase.from('crm_leads').update({
       status, follow_up_at: followUp ? `${followUp}T09:00:00Z` : null,
-      assigned_admin_id: currentAdminId, agency_partner_id: agencyId || null,
+      assigned_admin_id: currentAdminId,
     }).eq('id', lead.id).select('id').single()
     if (error) alert(error.message)
     else { setSaved(draft); await reload() }
   })
+  function saveAgency(event) {
+    event.preventDefault()
+    return runAction(async () => {
+      const { error } = await supabase.rpc('workspace_review_lead_agency', {
+        p_lead: lead.id, p_agency: agencyId || null, p_reason: agencyReason,
+      })
+      if (error) { setAgencyError(error.message.replaceAll('_', ' ')); return }
+      setAgencyError('')
+      setAgencyReason('')
+      await reload()
+    })
+  }
   const addNote = () => {
     if (!note.trim()) return
     return runAction(async () => {
@@ -624,16 +586,25 @@ function LeadPanelContent({ lead, data, currentAdminId, reload }) {
     <History title="Attribution" rows={[
       lead.source && `Source: ${lead.source}`, lead.campaign && `Campaign: ${lead.campaign}`,
       ...['utm_source', 'utm_medium', 'utm_term', 'utm_content', 'referrer'].filter((key) => lead[key]).map((key) => `${title(key)}: ${lead[key]}`),
-      lead.agency_partner_id && `Agency: ${byId(data.agencies, lead.agency_partner_id)?.legal_name}`,
+      lead.entry_agency_partner_id && `Original referral: ${byId(data.agencies, lead.entry_agency_partner_id)?.legal_name}`,
+      lead.agency_partner_id && `Agency: ${byId(data.agencies, lead.agency_partner_id)?.legal_name} · ${lead.referral_reviewed_at ? 'Reviewed' : 'Unverified'}`,
     ].filter(Boolean)}/>
     {repeatEnquiries.length > 0 && <p className="my-4 rounded-xl bg-amber-50 p-3 text-sm">This contact has {repeatEnquiries.length} other enquiries for the same product.</p>}
-    <p className="eyebrow mt-6">Pipeline stage, follow-up and agency</p>
+    <p className="eyebrow mt-6">Pipeline stage and follow-up</p>
     <div className="mt-2 grid gap-2 sm:grid-cols-2">
       <select aria-label="Pipeline stage" className="field" value={status} onChange={(e)=>setDraft({...draft,status:e.target.value})}>{WORKSPACE_LEAD_STATUSES.map((item)=><option key={item} value={item}>{title(item)}</option>)}</select>
       <input aria-label="Follow-up date" type="date" className="field" value={followUp} onChange={(e)=>setDraft({...draft,followUp:e.target.value})}/>
-      <select aria-label="Referral agency" className="field" value={agencyId} onChange={(e)=>setDraft({...draft,agencyId:e.target.value})}><option value="">Direct customer</option>{data.agencies.filter((item)=>item.status==='active' || item.id === lead.agency_partner_id).map((item)=><option key={item.id} value={item.id}>{item.trading_name||item.legal_name}</option>)}</select>
       <DrawerActions className="sm:col-span-2"><button type="button" onClick={saveStatus} className="gold-button justify-center">Save / assign to me</button></DrawerActions>
     </div>
+    <form onSubmit={saveAgency} className="mt-6 grid gap-2 sm:grid-cols-2">
+      <label>Referral agency<select className="field mt-1" value={agencyId} onChange={(event) => setAgencyId(event.target.value)}>
+        <option value="">No agency</option>{data.agencies.filter((item) => item.status === 'active' || item.id === lead.agency_partner_id)
+          .map((item) => <option key={item.id} value={item.id}>{item.trading_name || item.legal_name}</option>)}
+      </select></label>
+      <label>Evidence or review reason<input required minLength={5} maxLength={300} className="field mt-1" value={agencyReason} onChange={(event) => setAgencyReason(event.target.value)}/></label>
+      {agencyError && <p role="alert" className="text-sm text-red-800 sm:col-span-2">{agencyError}</p>}
+      <DrawerActions className="sm:col-span-2"><button className="gold-button">Record agency review</button></DrawerActions>
+    </form>
     <label className="mt-6 block">New interaction note<textarea className="field mt-2 min-h-28" value={note} onChange={(e)=>setNote(e.target.value)}/></label>
     <DrawerActions className="mt-3"><button type="button" onClick={addNote} className="gold-button">Add to history</button></DrawerActions>
     <History title="Interaction history" rows={data.interactions.filter((item)=>item.lead_id===lead.id)

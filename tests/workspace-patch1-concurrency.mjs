@@ -7,7 +7,7 @@ const dsn = new URL(process.env.PATCH1_TEST_DSN ?? 'postgresql://postgres@127.0.
 const psql = process.env.PATCH1_TEST_PSQL ?? 'psql'
 assert.equal(dsn.protocol, 'postgresql:')
 assert.equal(dsn.hostname, '127.0.0.1')
-assert.match(dsn.pathname, /^\/patch[12][a-z0-9_]*$/)
+assert.match(dsn.pathname, /^\/patch[124][a-z0-9_]*$/)
 assert.equal(dsn.search, '', 'Use a dedicated loopback scratch database without connection overrides')
 
 const token = randomUUID().replaceAll('-', '')
@@ -53,7 +53,7 @@ async function waitFor(check, failure) {
   assert.fail(failure)
 }
 
-async function compete({ role, first, second, rejection }) {
+async function compete({ role, first, second, rejection, distinctResults = false }) {
   const firstSession = openSession()
   let secondSession
   const clientName = `patch1-${randomUUID()}`
@@ -81,7 +81,10 @@ async function compete({ role, first, second, rejection }) {
       assert.equal(results[1].code, 0, results[1].errors)
       const firstId = results[0].output.replace('PATCH1_FIRST_READY', '').trim()
       assert.match(firstId, /^[\da-f-]{36}$/)
-      assert.equal(results[1].output.trim(), firstId)
+      if (distinctResults) {
+        assert.match(results[1].output.trim(), /^[\da-f-]{36}$/)
+        assert.notEqual(results[1].output.trim(), firstId)
+      } else assert.equal(results[1].output.trim(), firstId)
     }
   } finally {
     for (const session of [firstSession, secondSession]) {
@@ -154,7 +157,7 @@ await compete({
 assert.equal(await query(`select count(*) from public.workspace_form_submissions where ip_hash = '${token}';`), '5')
 console.log('PASS concurrent intake on one IP enforces the five-submission limit')
 
-if (dsn.pathname.startsWith('/patch2')) {
+if (/^\/patch[24]/.test(dsn.pathname)) {
   const quoteLead = randomUUID()
   const quoteDeparture = randomUUID()
   const proposal = await query(`
@@ -180,4 +183,29 @@ if (dsn.pathname.startsWith('/patch2')) {
   assert.equal(await query(`select count(*)::text || ':' || min(status) from public.workspace_bookings
     where accepted_proposal_id='${proposal}';`), '1:provisional')
   console.log('PASS concurrent accepted-proposal conversion creates one provisional booking')
+}
+
+if (dsn.pathname.startsWith('/patch4')) {
+  const agency = randomUUID()
+  const referral = randomUUID()
+  const agencyDeparture = randomUUID()
+  const booking = await query(`
+    begin;
+    insert into public.workspace_agency_partners(id,code,legal_name) values ('${agency}','race-${token}','Synthetic race agency');
+    insert into public.workspace_departures(id,product_id,code,starts_on,ends_on,capacity,status)
+    values ('${agencyDeparture}','${product}','agency-race-${token}',current_date+30,current_date+35,1,'open');
+    insert into public.crm_leads(id,customer_id,product_id,departure_id,agency_partner_id)
+    values ('${referral}','${customer}','${product}','${agencyDeparture}','${agency}');
+    ${adminRole}
+    do $$ begin perform public.workspace_review_lead_agency('${referral}','${agency}','Synthetic evidence'); end $$;
+    select (public.workspace_create_booking('${referral}',20000,1,gen_random_uuid())).id;
+    commit;
+  `)
+  const terms = `select (public.workspace_add_agency_agreement('${agency}',null,'per_booking',null,7900,'AUD',null,
+    (now() at time zone 'Australia/Sydney')::date,null,'Synthetic negotiated terms')).id`
+  const confirm = `select (public.workspace_confirm_booking('${booking}')).id`
+  await compete({ role: adminRole, first: terms, second: confirm, distinctResults: true })
+  assert.equal(await query(`select status||':'||calculated_amount_minor::text from public.workspace_agency_commissions
+    where booking_id='${booking}';`), 'estimated:7900')
+  console.log('PASS concurrent agreement change and booking confirmation use one valid pending snapshot')
 }

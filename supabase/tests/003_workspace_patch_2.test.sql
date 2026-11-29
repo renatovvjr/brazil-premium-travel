@@ -64,8 +64,9 @@ begin
     (expired_offer,departure,'patch2-expired-'||token,'AUD',100,'per booking','active',now()-interval '1 day'),
     (inactive_offer,departure,'patch2-draft-'||token,'AUD',200,'per booking','draft',null),
     (other_offer,other_departure,'patch2-elsewhere-'||token,'AUD',300,'per booking','active',null);
-  insert into public.workspace_form_submissions(id,form_type,product_id,departure_id,customer_id,payload)
-  values(offer_submission,'carnaval_enquiry',product,departure,customer,'{"fullName":"Synthetic original name"}');
+  insert into public.workspace_form_submissions(id,form_type,product_id,departure_id,customer_id,payload,attribution)
+  values(offer_submission,'carnaval_enquiry',product,departure,customer,'{"fullName":"Synthetic original name"}',
+    jsonb_build_object('agency','patch2-'||token));
   insert into public.crm_leads(id,customer_id,product_id,departure_id,submission_id,follow_up_at,agency_partner_id)
   values(lead,customer,product,departure,offer_submission,'2032-01-06T02:00:00Z',agency);
   insert into public.crm_interactions(lead_id,customer_id,interaction_type,summary)
