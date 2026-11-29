@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BarChart3, BookOpen, Building2, CalendarRange, LogOut, Megaphone, MessageSquare, RefreshCw, Search, Users } from 'lucide-react'
 import { workspaceSupabase as supabase } from './lib/workspaceSupabase'
@@ -11,6 +11,26 @@ const date = (value) => value ? new Intl.DateTimeFormat('en-AU', {
   dateStyle: 'medium', ...(value.length === 10 ? { timeZone: 'UTC' } : {}),
 }).format(new Date(value)) : '—'
 const title = (value) => String(value || '').replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+
+function amountInMinorUnits(value) {
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null
+  const [whole, fraction = ''] = value.split('.')
+  const minor = Number(BigInt(whole || '0') * 100n + BigInt(fraction.padEnd(2, '0')))
+  return Number.isSafeInteger(minor) ? minor : null
+}
+
+function occupiedPlaces(bookings, departureId) {
+  return bookings.filter((booking) => booking.departure_id === departureId && ['confirmed', 'completed'].includes(booking.status))
+    .reduce((total, booking) => total + booking.passenger_count, 0)
+}
+
+function requestIdFor(request, values) {
+  const fingerprint = JSON.stringify(values)
+  if (request.current?.fingerprint !== fingerprint) {
+    request.current = { fingerprint, id: crypto.randomUUID() }
+  }
+  return request.current.id
+}
 
 const emptyData = {
   products: [], departures: [], offers: [], customers: [], contacts: [], leads: [], enquiries: [], interactions: [], proposals: [],
@@ -83,7 +103,7 @@ export default function WorkspaceV2() {
       ['bookings', 'workspace_bookings', 'id, reference, customer_id, lead_id, product_id, departure_id, agency_partner_id, accepted_proposal_id, status, currency, agreed_price_minor, passenger_count, booked_at, cancelled_at, cancellation_reason, created_at'],
       ['passengers', 'workspace_booking_passengers', 'id, booking_id, customer_id, display_name, passenger_type, is_lead_passenger, created_at'],
       ['finances', 'workspace_booking_financial_summary', '*'],
-      ['payments', 'workspace_payments', 'id, booking_id, reference, amount_minor, currency, status, payment_method, due_on, received_at, created_at'],
+      ['payments', 'workspace_payments', 'id, booking_id, reference, amount_minor, currency, status, payment_method, due_on, received_at, created_at, manual_transaction_reference'],
       ['refunds', 'workspace_refunds', 'id, booking_id, reference, amount_minor, currency, status, reason, requested_at, completed_at'],
       ['priceSnapshots', 'workspace_booking_price_snapshots', 'id, booking_id, agreed_price_minor, currency, source, reason, created_at'],
       ['agencies', 'workspace_agency_partners', 'id, code, legal_name, trading_name, contact_name, contact_email, contact_phone, country, default_commission_bps, status, notes'],
@@ -519,8 +539,7 @@ function Catalog({ data, search, reload }) {
       item.name, item.code, title(item.category), title(item.status), edit('product', item),
     ])}/>
     <Table heads={['Departure', 'Product', 'Dates', 'Available places', 'Status', '']} rows={departures.map((item) => {
-      const reserved = data.bookings.filter((booking) => booking.departure_id === item.id && ['provisional', 'confirmed', 'completed'].includes(booking.status))
-        .reduce((count, booking) => count + booking.passenger_count, 0)
+      const reserved = occupiedPlaces(data.bookings, item.id)
       return [item.code, byId(data.products, item.product_id)?.name, [date(item.starts_on), date(item.ends_on)].join(' – '),
         item.capacity == null ? 'Not set' : Math.max(item.capacity - reserved, 0) + ' / ' + item.capacity,
         title(item.status), edit('departure', item)]
@@ -564,7 +583,20 @@ function Proposals({ data, search, reload }) {
 
 function Bookings({ data, search, reload, open }) {
   const [form, setForm] = useState({ leadId: '', price: '', passengers: '1' })
-  const create = async (event) => { event.preventDefault(); const { error } = await supabase.rpc('workspace_create_booking', { p_lead_id: form.leadId, p_agreed_price_minor: Math.round(Number(form.price) * 100), p_passenger_count: Number(form.passengers) }); if (error) alert(error.message); else { setForm({ leadId: '', price: '', passengers: '1' }); reload() } }
+  const bookingRequest = useRef(null)
+  const create = async (event) => {
+    event.preventDefault()
+    const price = amountInMinorUnits(form.price)
+    if (price === null) return alert('Enter a valid booking price.')
+    const values = { p_lead_id: form.leadId, p_agreed_price_minor: price, p_passenger_count: Number(form.passengers) }
+    const { error } = await supabase.rpc('workspace_create_booking', { ...values, p_request_id: requestIdFor(bookingRequest, values) })
+    if (error) alert(error.message)
+    else {
+      bookingRequest.current = null
+      setForm({ leadId: '', price: '', passengers: '1' })
+      reload()
+    }
+  }
   const available = data.leads.filter((lead) => lead.status !== 'lost' && !data.bookings.some((booking) => booking.lead_id === lead.id && booking.status !== 'cancelled'))
   const rows = data.bookings.filter((booking) => includes(search, booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name))
   return <div className="space-y-6"><Card><h2 className="text-xl font-semibold">Create provisional booking</h2><form onSubmit={create} className="mt-4 grid gap-3 md:grid-cols-4"><select required className="field" value={form.leadId} onChange={(e) => setForm({...form, leadId:e.target.value})}><option value="">Select lead</option>{available.map((lead) => <option key={lead.id} value={lead.id}>{byId(data.customers, lead.customer_id)?.display_name} — {byId(data.products, lead.product_id)?.name}</option>)}</select><input required min="0" step="0.01" type="number" className="field" placeholder="Agreed price AUD" value={form.price} onChange={(e) => setForm({...form, price:e.target.value})}/><input required min="1" max="99" type="number" className="field" value={form.passengers} onChange={(e) => setForm({...form, passengers:e.target.value})}/><button className="gold-button justify-center">Create booking</button></form></Card><Table heads={['Reference', 'Customer', 'Product', 'Status', 'Agreed', 'Received', 'Outstanding', '']} rows={rows.map((booking) => { const finance=data.finances.find((item)=>item.booking_id===booking.id); return [booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name, title(booking.status), money(booking.agreed_price_minor, booking.currency), money(finance?.net_received_minor, booking.currency), money(finance?.outstanding_minor, booking.currency), <button onClick={()=>open(booking.id)} className="table-action">Manage</button>] })}/></div>
@@ -729,19 +761,22 @@ function BookingPanel({ booking, data, close, reload }) {
   </Drawer>
 }
 
-const emptyPayment = { reference: '', amount: '', method: 'bank_transfer', dueOn: '', confirmed: false }
+const emptyPayment = { reference: '', transactionReference: '', amount: '', method: 'bank_transfer', dueOn: '', confirmed: false }
 const emptyRefund = { reference: '', amount: '', reason: '', completed: false }
 
 function BookingPanelContent({ booking, data, reload }) {
   const [payment, setPayment] = useState(emptyPayment)
   const [refund, setRefund] = useState(emptyRefund)
   const [passenger, setPassenger] = useState('')
+  const passengerRequest = useRef(null)
+  const [departureId, setDepartureId] = useState(booking.departure_id || '')
+  const [reconciliation, setReconciliation] = useState(null)
   const [notify, setNotify] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const finance = data.finances.find((item) => item.booking_id === booking.id)
   const runAction = useDrawerAction()
   const copy = useWorkspaceDialogCopy()
-  useDrawerDraft(passenger !== '' || notify ||
+  useDrawerDraft(passenger !== '' || notify || Boolean(reconciliation) || departureId !== (booking.departure_id || '') ||
     Object.keys(emptyPayment).some((field) => payment[field] !== emptyPayment[field]) ||
     Object.keys(emptyRefund).some((field) => refund[field] !== emptyRefund[field]))
   function saveBookingAction(action, onSuccess) {
@@ -753,26 +788,46 @@ function BookingPanelContent({ booking, data, reload }) {
   }
   function pay(event) {
     event.preventDefault()
+    const amount = amountInMinorUnits(payment.amount)
+    if (amount === null || amount < 1) return alert('Enter a valid payment amount.')
     return saveBookingAction(() => supabase.rpc('workspace_record_manual_payment', {
-      p_booking_id: booking.id, p_reference: payment.reference, p_amount_minor: Math.round(Number(payment.amount) * 100),
+      p_booking_id: booking.id, p_reference: payment.reference, p_amount_minor: amount,
       p_method: payment.method, p_due_on: payment.dueOn || null, p_confirm_received: payment.confirmed, p_note: null,
+      p_transaction_reference: payment.confirmed ? payment.transactionReference : null,
     }), () => setPayment(emptyPayment))
   }
   function reimburse(event) {
     event.preventDefault()
+    const amount = amountInMinorUnits(refund.amount)
+    if (amount === null || amount < 1) return alert('Enter a valid refund amount.')
     return saveBookingAction(() => supabase.rpc('workspace_record_refund', {
-      p_booking_id: booking.id, p_reference: refund.reference, p_amount_minor: Math.round(Number(refund.amount) * 100),
+      p_booking_id: booking.id, p_reference: refund.reference, p_amount_minor: amount,
       p_reason: refund.reason, p_payment_id: null, p_completed: refund.completed, p_note: null,
     }), () => setRefund(emptyRefund))
   }
-  const confirmPayment = (id) => saveBookingAction(() => supabase.rpc('workspace_confirm_manual_payment', { p_payment_id: id }))
+  function confirmPayment(event) {
+    event.preventDefault()
+    return saveBookingAction(() => supabase.rpc('workspace_confirm_manual_payment', {
+      p_payment_id: reconciliation.id,
+      p_transaction_reference: reconciliation.transactionReference,
+      p_received_at: reconciliation.receivedAt ? new Date(reconciliation.receivedAt).toISOString() : null,
+    }), () => setReconciliation(null))
+  }
   const completeRefund = (id) => saveBookingAction(() => supabase.rpc('workspace_complete_refund', { p_refund_id: id }))
   const addPassenger = () => {
-    if (!passenger.trim()) return
-    return saveBookingAction(() => supabase.from('workspace_booking_passengers').insert({
-      booking_id: booking.id, display_name: passenger.trim(), passenger_type: 'adult',
-    }), () => setPassenger(''))
+    const name = passenger.trim()
+    if (!name) return
+    return saveBookingAction(() => supabase.rpc('workspace_add_booking_passenger', {
+      p_booking_id: booking.id, p_display_name: name,
+      p_request_id: requestIdFor(passengerRequest, [booking.id, name]),
+    }), () => {
+      passengerRequest.current = null
+      setPassenger('')
+    })
   }
+  const assignDeparture = () => saveBookingAction(() => supabase.rpc('workspace_assign_booking_departure', {
+    p_booking_id: booking.id, p_departure_id: departureId,
+  }))
   const canNotify = data.contacts.some((contact) => contact.active && contact.kind === 'email' && contact.customer_id === booking.customer_id)
   const confirmBooking = () => saveBookingAction(() => supabase.rpc('workspace_confirm_booking_and_notify', {
     p_booking_id: booking.id, p_notify: notify,
@@ -780,6 +835,13 @@ function BookingPanelContent({ booking, data, reload }) {
   const bookingPayments=data.payments.filter((item)=>item.booking_id===booking.id)
   const bookingRefunds=data.refunds.filter((item)=>item.booking_id===booking.id)
   const passengers=data.passengers.filter((item)=>item.booking_id===booking.id)
+  const departure = byId(data.departures, booking.departure_id)
+  const departureOptions = data.departures.filter((item) => item.product_id === booking.product_id &&
+    (item.id === booking.departure_id || ['open', 'planning'].includes(item.status)))
+  const today = new Date().toISOString().slice(0, 10)
+  const hasSeats = departure?.status === 'open' && (!departure.starts_on || departure.starts_on >= today) && departure.capacity != null &&
+    departure.capacity - occupiedPlaces(data.bookings, departure.id) >= booking.passenger_count
+  const canCollect = booking.status !== 'cancelled' && booking.currency === 'AUD'
   return <>
     <p className="mb-4 text-sm">{[byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name,
       byId(data.departures, booking.departure_id)?.code, byId(data.agencies, booking.agency_partner_id)?.legal_name].filter(Boolean).join(' · ')}</p>
@@ -790,16 +852,56 @@ function BookingPanelContent({ booking, data, reload }) {
     <div className="mt-3 space-y-2">{passengers.map((item)=><div key={item.id} className="rounded-xl bg-[#f7f5ef] p-3 text-sm">{item.display_name}{item.is_lead_passenger?' · Lead passenger':''}</div>)}</div>
     {['draft','provisional'].includes(booking.status) && <>
       {passengers.length<booking.passenger_count&&<div className="mt-3 grid gap-2"><input className="field" placeholder="Passenger name" value={passenger} onChange={(e)=>setPassenger(e.target.value)}/><DrawerActions><button type="button" onClick={addPassenger} className="gold-button">Add</button></DrawerActions></div>}
+      <label className="mt-4 block text-sm">Departure
+        <select className="field mt-1" value={departureId} onChange={(event) => setDepartureId(event.target.value)}>
+          <option value="">Select departure</option>
+          {departureOptions.map((item) => <option key={item.id} value={item.id}>{item.code} · {title(item.status)}</option>)}
+        </select>
+      </label>
+      {departureId && departureId !== booking.departure_id &&
+        <DrawerActions><button type="button" className="table-action" onClick={assignDeparture}>Save departure</button></DrawerActions>}
+      {!hasSeats && <p className="mt-2 text-sm">Confirmation requires an open departure with enough available places and a start date that has not passed.</p>}
       {canNotify && <label className="mt-4 flex gap-2 text-sm"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)}/>Queue confirmation email</label>}
-      <DrawerActions className="mt-4"><button type="button" onClick={confirmBooking} disabled={!canConfirmBooking({status:booking.status,expectedPassengers:booking.passenger_count,actualPassengers:passengers.length})} className="gold-button">Confirm booking</button></DrawerActions>
+      <DrawerActions className="mt-4"><button type="button" onClick={confirmBooking} disabled={!hasSeats || departureId !== booking.departure_id || !canConfirmBooking({status:booking.status,expectedPassengers:booking.passenger_count,actualPassengers:passengers.length})} className="gold-button">Confirm booking</button></DrawerActions>
     </>}
     <h3 className="mt-7 font-semibold">Manual payment</h3>
-    <form onSubmit={pay} className="mt-3 grid gap-3"><input required className="field" placeholder="Reference" value={payment.reference} onChange={(e)=>setPayment({...payment,reference:e.target.value})}/><input required min="0.01" step="0.01" type="number" className="field" placeholder="Amount AUD" value={payment.amount} onChange={(e)=>setPayment({...payment,amount:e.target.value})}/><input type="date" className="field" aria-label="Payment due date" value={payment.dueOn} onChange={(e)=>setPayment({...payment,dueOn:e.target.value})}/><select className="field" value={payment.method} onChange={(e)=>setPayment({...payment,method:e.target.value})}><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="other">Other</option></select><label className="flex gap-2 text-sm"><input type="checkbox" checked={payment.confirmed} onChange={(e)=>setPayment({...payment,confirmed:e.target.checked})}/>Confirm manually received (not processor verified)</label><DrawerActions><button type="submit" className="gold-button justify-center">Record payment</button></DrawerActions></form>
-    <div className="mt-3 space-y-2">{bookingPayments.map((item)=><div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f7f5ef] p-3 text-sm"><span>{item.reference} · {money(item.amount_minor,item.currency)} · {title(item.status)}{item.due_on && ` · Due ${date(item.due_on)}`}{item.received_at && ` · Received ${date(item.received_at)}`}</span>{item.status==='pending'&&<button onClick={()=>confirmPayment(item.id)} className="table-action">Confirm received</button>}</div>)}</div>
+    {canCollect && <form onSubmit={pay} className="mt-3 grid gap-3">
+      <input required maxLength={100} className="field" aria-label="Payment reference" placeholder="Payment reference" value={payment.reference} onChange={(e) => setPayment({ ...payment, reference: e.target.value })}/>
+      <input required min="0.01" step="0.01" type="number" className="field" aria-label="Amount AUD" placeholder="Amount AUD" value={payment.amount} onChange={(e) => setPayment({ ...payment, amount: e.target.value })}/>
+      <input type="date" className="field" aria-label="Payment due date" value={payment.dueOn} onChange={(e) => setPayment({ ...payment, dueOn: e.target.value })}/>
+      <select className="field" aria-label="Payment method" value={payment.method} onChange={(e) => setPayment({ ...payment, method: e.target.value })}><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="other">Other</option></select>
+      <label className="flex gap-2 text-sm"><input type="checkbox" checked={payment.confirmed} onChange={(e) => setPayment({ ...payment, confirmed: e.target.checked })}/>Confirm manually received (not processor verified)</label>
+      {payment.confirmed && <label className="text-sm">Bank transaction ID or receipt number
+        <input required maxLength={100} className="field mt-1" value={payment.transactionReference} onChange={(e) => setPayment({ ...payment, transactionReference: e.target.value })}/>
+      </label>}
+      <DrawerActions><button type="submit" className="gold-button justify-center">Record payment</button></DrawerActions>
+    </form>}
+    <div className="mt-3 space-y-2">{bookingPayments.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f7f5ef] p-3 text-sm">
+      <span>{item.reference} · {money(item.amount_minor, item.currency)} · {title(item.status)}{item.due_on && ` · Due ${date(item.due_on)}`}{item.received_at && ` · Received ${date(item.received_at)}`}</span>
+      {item.status === 'pending' && <button type="button" className="table-action" onClick={() => setReconciliation({
+        id: item.id, reference: item.reference, transactionReference: item.manual_transaction_reference || '', receivedAt: '',
+      })}>{booking.status === 'cancelled' ? 'Reconcile prior receipt' : 'Confirm received'}</button>}
+    </div>)}</div>
+    {reconciliation && <form onSubmit={confirmPayment} className="mt-3 grid gap-3">
+      <p className="text-sm">Confirm receipt for {reconciliation.reference}</p>
+      <label className="text-sm">Bank transaction ID or receipt number
+        <input required maxLength={100} className="field mt-1" value={reconciliation.transactionReference} onChange={(e) => setReconciliation({ ...reconciliation, transactionReference: e.target.value })}/>
+      </label>
+      {booking.status === 'cancelled' && <label className="text-sm">Receipt date and time before cancellation
+        <input required type="datetime-local" className="field mt-1" value={reconciliation.receivedAt} onChange={(e) => setReconciliation({ ...reconciliation, receivedAt: e.target.value })}/>
+      </label>}
+      <DrawerActions>
+        <button type="button" className="table-action" onClick={() => setReconciliation(null)}>Cancel</button>
+        <button type="submit" className="gold-button">Confirm receipt</button>
+      </DrawerActions>
+    </form>}
     <h3 className="mt-7 font-semibold">Refund</h3>
-    <form onSubmit={reimburse} className="mt-3 grid gap-3"><input required className="field" placeholder="Reference" value={refund.reference} onChange={(e)=>setRefund({...refund,reference:e.target.value})}/><input required min="0.01" step="0.01" type="number" className="field" placeholder="Amount AUD" value={refund.amount} onChange={(e)=>setRefund({...refund,amount:e.target.value})}/><input required className="field" placeholder="Reason" value={refund.reason} onChange={(e)=>setRefund({...refund,reason:e.target.value})}/><label className="flex gap-2 text-sm"><input type="checkbox" checked={refund.completed} onChange={(e)=>setRefund({...refund,completed:e.target.checked})}/>Mark completed (otherwise request only)</label><DrawerActions><button type="submit" className="gold-button justify-center">Record refund</button></DrawerActions></form>
+    <form onSubmit={reimburse} className="mt-3 grid gap-3"><input required maxLength={100} className="field" placeholder="Reference" value={refund.reference} onChange={(e)=>setRefund({...refund,reference:e.target.value})}/><input required min="0.01" step="0.01" type="number" className="field" placeholder={`Amount ${booking.currency}`} value={refund.amount} onChange={(e)=>setRefund({...refund,amount:e.target.value})}/><input required className="field" placeholder="Reason" value={refund.reason} onChange={(e)=>setRefund({...refund,reason:e.target.value})}/><label className="flex gap-2 text-sm"><input type="checkbox" checked={refund.completed} onChange={(e)=>setRefund({...refund,completed:e.target.checked})}/>Mark completed (otherwise request only)</label><DrawerActions><button type="submit" className="gold-button justify-center">Record refund</button></DrawerActions></form>
     <div className="mt-3 space-y-2">{bookingRefunds.map((item)=><div key={item.id} className="flex items-center justify-between rounded-xl bg-[#f7f5ef] p-3 text-sm"><span>{item.reference} · {money(item.amount_minor,item.currency)} · {title(item.status)}</span>{['requested','approved'].includes(item.status)&&<button onClick={()=>completeRefund(item.id)} className="table-action">Mark completed</button>}</div>)}</div>
-    {booking.status !== 'cancelled' && <button type="button" onClick={() => setCancelling(true)} className="mt-7 text-sm font-semibold text-red-700">{copy.cancelBooking}</button>}
+    {finance?.net_received_minor > 0 && ['draft', 'provisional', 'confirmed'].includes(booking.status) &&
+      <p className="mt-7 text-sm">Reconcile received funds before cancelling this booking.</p>}
+    {['draft', 'provisional', 'confirmed'].includes(booking.status) && !(finance?.net_received_minor > 0) &&
+      <button type="button" onClick={() => setCancelling(true)} className="mt-7 text-sm font-semibold text-red-700">{copy.cancelBooking}</button>}
     {cancelling && <Drawer modal title={copy.cancelBooking} subtitle={booking.reference} close={() => setCancelling(false)}>
       <DrawerActionForm fieldLabel={copy.cancellationReason} actionLabel={copy.cancelBooking} reload={reload} close={() => setCancelling(false)}
         action={(reason) => supabase.rpc('workspace_cancel_booking', { p_booking_id: booking.id, p_reason: reason })}/>

@@ -166,6 +166,9 @@ test('migration chain is complete, ordered and denies client-side role assignmen
     '20261124110000_workspace_2_legacy_crm_import.sql',
     '20261126120000_workspace_2_release_completion.sql',
     '20261126121000_workspace_2_private_grants.sql',
+    '20261129100000_workspace_booking_integrity.sql',
+    '20261129101000_workspace_manual_ledger_integrity.sql',
+    '20261129102000_workspace_intake_rate_limit_lock.sql',
   ])
   const [profileCompatibility, prerequisites, extensions, legacyImport] = await Promise.all([
     readFile(new URL('../supabase/migrations/20261124084500_workspace_2_legacy_profile_compatibility.sql', import.meta.url), 'utf8'),
