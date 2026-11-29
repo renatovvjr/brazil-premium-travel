@@ -154,13 +154,7 @@ export function validateIntake(input) {
   return { formType, productCode, data: normalized }
 }
 
-export function sanitizeAttribution(value = {}) {
-  value = value || {}
-  const allowed = ['source', 'medium', 'campaign', 'term', 'content', 'referrer', 'landingPath', 'agency']
-  return Object.fromEntries(
-    allowed.map((key) => [key, cleanText(value[key], key === 'referrer' ? 500 : 200)]).filter(([, item]) => item),
-  )
-}
+export { sanitizeAttribution } from './workspaceAttribution.js'
 
 const asMinor = (value) => {
   const parsed = Number(value)

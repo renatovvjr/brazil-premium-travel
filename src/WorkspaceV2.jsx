@@ -7,6 +7,9 @@ import Drawer, { DrawerActions, useDrawerAction, useDrawerDraft, useWorkspaceDia
 import { EnquiryDetails, EnquirySummary, enquiryFormTypes, useEnquiryPresentation } from './WorkspaceEnquiries'
 import WorkspaceLeadSelector from './WorkspaceLeadSelector'
 import WorkspaceProposals from './WorkspaceProposals'
+import WorkspaceReporting from './WorkspaceReporting'
+import WorkspaceMarketing from './WorkspaceMarketing'
+import { sydneyDay } from './lib/workspaceReporting'
 import { amountInMinorUnits, departureLabel, eligibleDeparture, leadOptions, minorUnitsInput, pricingBases, remainingPlaces } from './lib/workspaceQuotes'
 
 const money = (minor = 0, currency = 'AUD') => new Intl.NumberFormat('en-AU', { style: 'currency', currency }).format(Number(minor) / 100)
@@ -35,7 +38,7 @@ async function readRecords(table, columns, isRpc = false) {
   for (let offset = 0; ; offset += pageSize) {
     let query = (isRpc ? supabase.rpc(table) : supabase.from(table)).select(columns)
     if (table === 'workspace_booking_financial_summary') query = query.order('booking_id')
-    else if (table === 'crm_marketing_eligibility') query = query.order('contact_point_id')
+    else if (table === 'crm_marketing_eligibility') query = query.order('contact_point_id').order('channel')
     else query = query.order('id')
     const { data, error } = await query.range(offset, offset + pageSize - 1)
     if (error) return { error }
@@ -88,21 +91,21 @@ export default function WorkspaceV2() {
       ['customers', 'crm_customers', 'id, display_name, country_of_residence, city, lifecycle_status, created_at'],
       ['contacts', 'crm_customer_contact_points', 'id, customer_id, kind, value, is_primary, active'],
       ['leads', 'crm_leads', 'id, customer_id, product_id, submission_id, departure_id, agency_partner_id, marketing_campaign_id, source, campaign, status, assigned_admin_id, follow_up_at, utm_source, utm_medium, utm_term, utm_content, referrer, created_at'],
-      ['enquiries', 'workspace_form_submissions', 'id, reference, form_type, customer_id, product_id, received_at, submitted_name:payload->>fullName, submitted_email:payload->>email'],
+      ['enquiries', 'workspace_form_submissions', 'id, reference, form_type, customer_id, product_id, received_at, attribution, submitted_name:payload->>fullName, submitted_email:payload->>email'],
       ['legacyEnquiries', 'workspace_legacy_enquiry_identity', 'id, submitted_name, received_at', true],
       ['interactions', 'crm_interactions', 'id, customer_id, lead_id, interaction_type, occurred_at, summary, created_at'],
       ['proposals', 'workspace_proposals', 'id, reference, lead_id, product_id, departure_id, offer_id, status, currency, quoted_price_minor, passenger_count, valid_until, notes, sent_at, accepted_at, created_at, enquiry_product_id, alternative_product_reason, pricing_basis, price_per_passenger_minor, price_override_reason, offer_snapshot, departure_snapshot, revises_proposal_id, revision_reason'],
-      ['bookings', 'workspace_bookings', 'id, reference, customer_id, lead_id, product_id, departure_id, agency_partner_id, accepted_proposal_id, status, currency, agreed_price_minor, passenger_count, booked_at, cancelled_at, cancellation_reason, created_at, quoted_offer_snapshot'],
+      ['bookings', 'workspace_bookings', 'id, reference, customer_id, lead_id, product_id, departure_id, agency_partner_id, accepted_proposal_id, status, currency, agreed_price_minor:agreed_price_minor::text, passenger_count, booked_at, confirmed_at, cancelled_at, cancellation_reason, created_at, quoted_offer_snapshot'],
       ['passengers', 'workspace_booking_passengers', 'id, booking_id, customer_id, display_name, passenger_type, is_lead_passenger, created_at'],
-      ['finances', 'workspace_booking_financial_summary', '*'],
-      ['payments', 'workspace_payments', 'id, booking_id, reference, amount_minor, currency, status, payment_method, due_on, received_at, created_at, manual_transaction_reference'],
-      ['refunds', 'workspace_refunds', 'id, booking_id, reference, amount_minor, currency, status, reason, requested_at, completed_at'],
+      ['finances', 'workspace_booking_financial_summary', 'booking_id, currency, net_received_minor:net_received_minor::text, outstanding_minor:outstanding_minor::text'],
+      ['payments', 'workspace_payments', 'id, booking_id, reference, amount_minor:amount_minor::text, currency, status, payment_method, due_on, received_at, created_at, manual_transaction_reference'],
+      ['refunds', 'workspace_refunds', 'id, booking_id, reference, amount_minor:amount_minor::text, currency, status, reason, requested_at, completed_at'],
       ['priceSnapshots', 'workspace_booking_price_snapshots', 'id, booking_id, agreed_price_minor, currency, source, reason, created_at'],
       ['agencies', 'workspace_agency_partners', 'id, code, legal_name, trading_name, contact_name, contact_email, contact_phone, country, default_commission_bps, status, notes'],
       ['commissions', 'workspace_agency_commissions', 'id, booking_id, agency_partner_id, commission_bps, commission_amount_minor, currency, status, paid_at'],
       ['consent', 'crm_marketing_consent_events', 'id, customer_id, channel, action, source, occurred_at'],
       ['tags', 'crm_customer_tags', 'id, customer_id, tag, active, created_at'],
-      ['marketingEligibility', 'crm_marketing_eligibility', 'customer_id, contact_kind, latest_consent, suppressed, eligible'],
+      ['marketingEligibility', 'crm_marketing_eligibility', 'customer_id, contact_point_id, channel, latest_consent, suppressed, eligible'],
       ['campaigns', 'workspace_marketing_campaigns', 'id, code, name, channel, status, utm_source, utm_medium, utm_campaign, starts_at, ends_at, email_subject, email_body, created_at'],
       ['suppressions', 'crm_marketing_suppressions', 'id, contact_kind, normalized_value, reason, created_at, lifted_at'],
     ]
@@ -150,78 +153,17 @@ export default function WorkspaceV2() {
         <button onClick={load} disabled={loading} className="ml-auto inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#8b6a21]"><RefreshCw size={14}/>{loading ? 'Loading…' : 'Refresh'}</button>
       </div>
       {error && <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Workspace data is unavailable: {error}</div>}
-      {tab === 'dashboard' && (loaded ? <Dashboard data={data}/> : !error && <p role="status">Loading latest dashboard figures…</p>)}
+      {tab === 'dashboard' && (loaded ? <WorkspaceReporting data={data} Card={Card} Table={Table}/> : !error && <p role="status">Loading latest dashboard figures…</p>)}
       {tab === 'leads' && <Leads data={data} search={search} open={setSelectedLeadId}/>}
       {tab === 'customers' && <Customers data={data} search={search} reload={load}/>}
       {tab === 'catalog' && <Catalog data={data} search={search} reload={load}/>}
       {tab === 'proposals' && <WorkspaceProposals data={data} search={search} reload={load} openBooking={setSelectedBookingId} Card={Card} Table={Table}/>}
       {tab === 'bookings' && <Bookings data={data} search={search} reload={load} open={setSelectedBookingId}/>}
       {tab === 'agencies' && <Agencies data={data} search={search} reload={load}/>}
-      {tab === 'marketing' && <Marketing data={data} search={search} reload={load}/>}
+      {tab === 'marketing' && <WorkspaceMarketing data={data} search={search} reload={load} Card={Card} Table={Table} RecordEditor={RecordEditor}/>}
     </div>
     {selectedLead && <LeadPanel lead={selectedLead} data={data} currentAdminId={profile.id} close={() => setSelectedLeadId(null)} reload={load}/>}
     {selectedBooking && <BookingPanel booking={selectedBooking} data={data} close={() => setSelectedBookingId(null)} reload={load}/>}
-  </div>
-}
-
-function moneyTotal(rows, field) {
-  const byCurrency = new Map()
-  for (const row of rows) {
-    byCurrency.set(row.currency, (byCurrency.get(row.currency) || 0) + Number(row[field] ?? 0))
-  }
-  return [...byCurrency].map(([currency, amount]) => money(amount, currency)).join(' · ') || money()
-}
-
-function Dashboard({ data }) {
-  const [filters, setFilters] = useState({ product: '', from: '', to: '' })
-  const matchesProduct = (record) => !filters.product || record.product_id === filters.product
-  const inPeriod = (value) => {
-    if (!filters.from && !filters.to) return true
-    const day = value?.slice(0, 10)
-    return day && (!filters.from || day >= filters.from) && (!filters.to || day <= filters.to)
-  }
-  const leads = data.leads.filter((lead) => matchesProduct(lead) && inPeriod(lead.created_at))
-  const bookings = data.bookings.filter((booking) => matchesProduct(booking) && inPeriod(booking.booked_at || booking.created_at))
-  const activeBookings = bookings.filter((booking) => booking.status !== 'cancelled')
-  const bookingIds = new Set(bookings.map((booking) => booking.id))
-  const activeIds = new Set(activeBookings.map((booking) => booking.id))
-  const finances = data.finances.filter((finance) => bookingIds.has(finance.booking_id))
-  const convertedLeads = new Set(data.bookings.filter((booking) => ['confirmed', 'completed'].includes(booking.status)).map((booking) => booking.lead_id))
-  const departures = data.departures.filter((departure) => {
-    return matchesProduct(departure) && departure.starts_on &&
-      new Date(departure.starts_on + 'T23:59:59').getTime() >= Date.now() &&
-      ['open', 'closed'].includes(departure.status) && inPeriod(departure.starts_on)
-  }).sort((a, b) => a.starts_on.localeCompare(b.starts_on))
-  const cards = [
-    ['Total leads', leads.length],
-    ['New leads', leads.filter((lead) => lead.status === 'new').length],
-    ['Follow-ups due', leads.filter((lead) => lead.follow_up_at && Date.parse(lead.follow_up_at) <= Date.now() && !['booked', 'lost'].includes(lead.status)).length],
-    ['Proposals sent', data.proposals.filter((proposal) => matchesProduct(proposal) && proposal.sent_at && inPeriod(proposal.sent_at)).length],
-    ['Confirmed bookings', bookings.filter((booking) => ['confirmed', 'completed'].includes(booking.status)).length],
-    ['Lead conversion', leads.length ? `${(leads.filter((lead) => convertedLeads.has(lead.id)).length / leads.length * 100).toFixed(1)}%` : '—'],
-    ['Total booking value', moneyTotal(activeBookings, 'agreed_price_minor')],
-    ['Verified payments received', moneyTotal(finances, 'payments_minor')],
-    ['Outstanding balances', moneyTotal(finances.filter((finance) => activeIds.has(finance.booking_id)), 'outstanding_minor')],
-    ['Agency commissions', moneyTotal(data.commissions.filter((commission) => activeIds.has(commission.booking_id) && commission.status !== 'cancelled'), 'commission_amount_minor')],
-    ['Upcoming departures', departures.length],
-  ]
-  return <div className="space-y-6">
-    <Card>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <label>Product<select className="field mt-1" value={filters.product} onChange={(e) => setFilters({ ...filters, product: e.target.value })}>
-          <option value="">All products</option>{data.products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
-        </select></label>
-        <label>From<input type="date" className="field mt-1" value={filters.from} max={filters.to || undefined} onChange={(e) => setFilters({ ...filters, from: e.target.value })}/></label>
-        <label>To<input type="date" className="field mt-1" value={filters.to} min={filters.from || undefined} onChange={(e) => setFilters({ ...filters, to: e.target.value })}/></label>
-      </div>
-      <p className="mt-3 text-sm text-zinc-600">Dates use lead creation, proposal sending, booking and departure dates. Finance totals are for the selected bookings.</p>
-    </Card>
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map(([label, value]) => <Card key={label}><p className="eyebrow">{label}</p><p className="mt-3 text-2xl font-semibold">{value}</p></Card>)}
-    </div>
-    <Table heads={['Upcoming departure', 'Product', 'Starts', 'Status']} rows={departures.map((departure) => [
-      departure.code, byId(data.products, departure.product_id)?.name, date(departure.starts_on), title(departure.status),
-    ])}/>
   </div>
 }
 
@@ -302,25 +244,26 @@ function Customers({ data, search, reload }) {
     return (!segment || data.tags.some((tag) => tag.active && tag.customer_id === customer.id && tag.tag === segment)) &&
       includes(search, customer.display_name, customer.country_of_residence, customer.city, ...contacts.map((contact) => contact.value))
   })
-  const recordConsent = (customer, action) => supabase.from('crm_marketing_consent_events').insert({ customer_id: customer.id, channel: 'email', action, source: 'admin_workspace' })
   const closeDialog = () => setDialog(null)
   const customer = byId(data.customers, selected)
   return <div className="space-y-4">
     <select className="field !w-auto" aria-label="Customer segment" value={segment} onChange={(e) => setSegment(e.target.value)}>
       <option value="">All segments</option>{[...new Set(data.tags.filter((tag) => tag.active).map((tag) => tag.tag))].sort().map((tag) => <option key={tag}>{tag}</option>)}
     </select>
-    <Table heads={['Customer', 'Email', 'Location', 'Lifecycle', 'Segments', 'Email marketing', '']} rows={rows.map((customer) => {
+    <Table heads={['Customer', 'Email', 'Location', 'Lifecycle', 'Segments', 'Marketing consent', '']} rows={rows.map((customer) => {
     const email = data.contacts.find((item) => item.customer_id === customer.id && item.kind === 'email' && item.active)
-    const eligibility = data.marketingEligibility.find((item)=>item.customer_id===customer.id&&item.contact_kind==='email')
+    const eligibility = data.marketingEligibility.filter((item) => item.customer_id === customer.id)
     const tags = data.tags.filter((item)=>item.customer_id===customer.id&&item.active).map((item)=>item.tag)
-    return [customer.display_name, email?.value || '—', [customer.city, customer.country_of_residence].filter(Boolean).join(', ') || '—', title(customer.lifecycle_status), <button onClick={() => setDialog({ customer, kind: 'tag' })} className="table-action">{tags.length?`${tags.join(', ')} · add`:copy.addSegment}</button>, <button disabled={!email || eligibility?.suppressed} onClick={async () => {
-      if (!eligibility?.eligible) {
-        setDialog({ customer, kind: 'consent' })
-        return
-      }
-      const { error } = await recordConsent(customer, 'withdrawn')
-      if (error) alert(error.message); else reload()
-    }} className="table-action disabled:cursor-not-allowed disabled:text-zinc-400">{eligibility?.suppressed ? 'Suppressed' : eligibility?.eligible ? 'Eligible · withdraw' : 'Not eligible · grant'}</button>, <button className="table-action" onClick={() => setSelected(customer.id)}>Profile</button>]
+    return [customer.display_name, email?.value || '—', [customer.city, customer.country_of_residence].filter(Boolean).join(', ') || '—', title(customer.lifecycle_status), <button onClick={() => setDialog({ customer, kind: 'tag' })} className="table-action">{tags.length?`${tags.join(', ')} · add`:copy.addSegment}</button>,
+      <div className="grid gap-1">{['email','sms','whatsapp'].map((channel) => {
+        const checks = eligibility.filter((item) => item.channel === channel)
+        const state = checks.some((item) => item.eligible) ? 'Eligible' : checks.some((item) => item.latest_consent === 'withdrawn') ? 'Withdrawn'
+          : checks.some((item) => item.suppressed) ? 'Suppressed' : 'Unknown'
+        return <div key={channel} className="flex flex-wrap items-center gap-2">
+          <span>{channel === 'whatsapp' ? 'WhatsApp' : channel === 'sms' ? 'SMS' : 'Email'} · {state}</span>
+          {state !== 'Withdrawn' && <button type="button" className="table-action" onClick={() => setDialog({ customer, kind: 'withdrawal', channel })}>Record withdrawal</button>}
+        </div>
+      })}</div>, <button className="table-action" onClick={() => setSelected(customer.id)}>Profile</button>]
   })}/>
     {customer && <CustomerPanel key={customer.id} customer={customer} data={data} reload={reload} close={() => setSelected(null)}/>}
     {dialog?.kind === 'tag' && <Drawer modal title={copy.addSegment} subtitle={dialog.customer.display_name} close={closeDialog}>
@@ -328,9 +271,11 @@ function Customers({ data, search, reload }) {
         validate={normalizeSegmentTag} reload={reload} close={closeDialog}
         action={(tag) => supabase.from('crm_customer_tags').insert({ customer_id: dialog.customer.id, tag })}/>
     </Drawer>}
-    {dialog?.kind === 'consent' && <Drawer modal title={copy.consentTitle} subtitle={dialog.customer.display_name} close={closeDialog}>
-      <DrawerActionForm actionLabel={copy.grantConsent} hint={copy.consentDescription} reload={reload} close={closeDialog}
-        action={() => recordConsent(dialog.customer, 'granted')}/>
+    {dialog?.kind === 'withdrawal' && <Drawer modal title="Record marketing withdrawal" subtitle={dialog.customer.display_name} close={closeDialog}>
+      <DrawerActionForm actionLabel="Record withdrawal" fieldLabel="Customer request reference" hint="Enter the traceable reference for the customer's request." reload={reload} close={closeDialog}
+        action={(reference) => supabase.rpc('workspace_record_marketing_withdrawal', {
+          p_customer: dialog.customer.id, p_channel: dialog.channel, p_evidence: reference,
+        })}/>
     </Drawer>}
   </div>
 }
@@ -631,39 +576,6 @@ function Agencies({ data, search, reload }) {
   </div>
 }
 
-function Marketing({ data, search, reload }) {
-  const [selectedCampaign, setSelectedCampaign] = useState(null)
-  const campaign = byId(data.campaigns, selectedCampaign)
-  const [suppression, setSuppression] = useState({ contact_kind: 'email', normalized_value: '', reason: '' })
-  const suppress = async (event) => {
-    event.preventDefault()
-    const payload = { ...suppression, normalized_value: suppression.contact_kind === 'phone' ? normalizePhone(suppression.normalized_value).normalized : suppression.normalized_value.trim().toLowerCase(), lifted_at: null }
-    if (!payload.normalized_value) return alert('Enter a valid contact.')
-    const { error } = await supabase.from('crm_marketing_suppressions').upsert(payload, { onConflict: 'contact_kind,normalized_value' })
-    if (error) alert(error.message); else { setSuppression({ contact_kind: 'email', normalized_value: '', reason: '' }); reload() }
-  }
-  const lift = async (id) => {
-    const { error } = await supabase.from('crm_marketing_suppressions').update({ lifted_at: new Date().toISOString() }).eq('id', id)
-    if (error) alert(error.message); else reload()
-  }
-  const campaigns = data.campaigns.filter((item)=>includes(search,item.code,item.name,item.channel,item.status,item.utm_campaign))
-  const suppressions = data.suppressions.filter((item)=>includes(search,item.normalized_value,item.reason,item.contact_kind))
-  return <div className="space-y-6"><div className="grid gap-6 xl:grid-cols-2"><Card><button className="gold-button" onClick={() => setSelectedCampaign('new')}>Add campaign</button>
-    {selectedCampaign && <Drawer title={campaign?.name || 'New campaign'} subtitle="Attribution and email drafts" close={() => setSelectedCampaign(null)}>
-      <RecordEditor key={selectedCampaign} record={campaign} table="workspace_marketing_campaigns" fields={[
-        ['code', 'Campaign code', 'required'], ['name', 'Name', 'required'],
-        ['channel', 'Channel', ['email', 'search', 'social', 'partner', 'referral', 'other']],
-        ['status', 'Status', ['draft', 'active', 'paused', 'completed', 'archived']],
-        ['utm_source', 'UTM source'], ['utm_medium', 'UTM medium'], ['utm_campaign', 'UTM campaign'],
-        ['email_subject', 'Draft subject'], ['email_body', 'Draft body', 'long'],
-      ]} defaults={{ channel: 'email', status: 'draft' }} reload={async () => { await reload(); setSelectedCampaign(null) }}
-      transform={(values) => ({ ...values, code: values.code?.toLowerCase() })}/>
-    </Drawer>}</Card><Card><h2 className="text-xl font-semibold">Suppress contact</h2><p className="mt-2 text-sm text-zinc-500">Prevents marketing eligibility even when consent was previously granted.</p><form onSubmit={suppress} className="mt-4 grid gap-3"><select className="field" value={suppression.contact_kind} onChange={(e)=>setSuppression({...suppression,contact_kind:e.target.value})}><option value="email">Email</option><option value="phone">Phone</option></select><input required className="field" placeholder="Normalized email or phone" value={suppression.normalized_value} onChange={(e)=>setSuppression({...suppression,normalized_value:e.target.value})}/><input required className="field" placeholder="Suppression reason" value={suppression.reason} onChange={(e)=>setSuppression({...suppression,reason:e.target.value})}/><button className="gold-button justify-center">Suppress contact</button></form></Card></div><Table heads={['Campaign','Channel','UTM','Status','Leads','Confirmed bookings','']} rows={campaigns.map((item)=>[`${item.name} · ${item.code}`,title(item.channel),[item.utm_source,item.utm_medium,item.utm_campaign].filter(Boolean).join(' / ')||'—',title(item.status),data.leads.filter((lead)=>lead.marketing_campaign_id===item.id).length,
-      data.bookings.filter((booking) => ['confirmed', 'completed'].includes(booking.status) &&
-        byId(data.leads, booking.lead_id)?.marketing_campaign_id === item.id).length,
-      <button className="table-action" onClick={() => setSelectedCampaign(item.id)}>Manage</button>])}/><Table heads={['Contact','Kind','Reason','Status','']} rows={suppressions.map((item)=>[item.normalized_value,title(item.contact_kind),item.reason,item.lifted_at?`Lifted ${date(item.lifted_at)}`:'Active',!item.lifted_at?<button className="table-action" onClick={()=>lift(item.id)}>Lift</button>:'—'])}/></div>
-}
-
 function LeadPanel({ lead, data, close, ...props }) {
   const customer = byId(data.customers, lead.customer_id)
   const enquiry = byId(data.enquiries, lead.submission_id)
@@ -681,7 +593,7 @@ function LeadPanel({ lead, data, close, ...props }) {
 
 function LeadPanelContent({ lead, data, currentAdminId, reload }) {
   const [draft, setDraft] = useState(() => ({
-    status: lead.status, followUp: lead.follow_up_at?.slice(0, 10) || '', agencyId: lead.agency_partner_id || '',
+    status: lead.status, followUp: sydneyDay(lead.follow_up_at) || '', agencyId: lead.agency_partner_id || '',
   }))
   const [saved, setSaved] = useState(draft)
   const [note, setNote] = useState('')
