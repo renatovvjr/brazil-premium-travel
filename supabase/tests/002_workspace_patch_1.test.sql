@@ -46,14 +46,23 @@ begin
   values (customer,'email',token || '@example.invalid',token || '@example.invalid');
   insert into public.workspace_products(code,name,category) values ('patch1-'||token,'Synthetic Patch 1','custom') returning id into product;
   insert into public.workspace_products(code,name,category) values ('patch1-other-'||token,'Synthetic other','custom') returning id into other_product;
-  insert into public.workspace_departures(product_id,code,starts_on,capacity,status)
-  values (product,'patch1-open-'||token,current_date + 30,2,'open') returning id into departure;
+  insert into public.workspace_departures(product_id,code,starts_on,ends_on,capacity,status)
+  values (product,'patch1-open-'||token,current_date + 30,current_date + 35,2,'open') returning id into departure;
   insert into public.workspace_departures(product_id,code,starts_on,capacity,status)
   values (product,'patch1-planning-'||token,current_date + 30,2,'planning') returning id into planning_departure;
-  insert into public.workspace_departures(product_id,code,starts_on,status)
-  values (product,'patch1-no-capacity-'||token,current_date + 30,'open') returning id into missing_capacity;
-  insert into public.workspace_departures(product_id,code,starts_on,capacity,status)
-  values (other_product,'patch1-other-'||token,current_date + 30,2,'open') returning id into other_departure;
+  -- This one fixture represents an already-existing open departure with no capacity.
+  if exists (select 1 from pg_trigger where tgrelid = 'public.workspace_departures'::regclass
+    and tgname = 'workspace_departure_catalogue_guard') then
+    alter table public.workspace_departures disable trigger workspace_departure_catalogue_guard;
+  end if;
+  insert into public.workspace_departures(product_id,code,starts_on,ends_on,status)
+  values (product,'patch1-no-capacity-'||token,current_date + 30,current_date + 35,'open') returning id into missing_capacity;
+  if exists (select 1 from pg_trigger where tgrelid = 'public.workspace_departures'::regclass
+    and tgname = 'workspace_departure_catalogue_guard') then
+    alter table public.workspace_departures enable trigger workspace_departure_catalogue_guard;
+  end if;
+  insert into public.workspace_departures(product_id,code,starts_on,ends_on,capacity,status)
+  values (other_product,'patch1-other-'||token,current_date + 30,current_date + 35,2,'open') returning id into other_departure;
   insert into public.crm_leads(customer_id,product_id,departure_id) values (customer,product,planning_departure) returning id into lead_a;
   insert into public.crm_leads(customer_id,product_id,departure_id) values (customer,product,departure) returning id into lead_b;
   insert into public.crm_leads(customer_id,product_id) values (customer,product) returning id into lead_c;

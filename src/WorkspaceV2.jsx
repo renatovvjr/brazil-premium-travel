@@ -5,24 +5,15 @@ import { workspaceSupabase as supabase } from './lib/workspaceSupabase'
 import { WORKSPACE_LEAD_STATUSES, canConfirmBooking, isWorkspaceAdmin, normalizePhone, normalizeSegmentTag } from './lib/workspaceDomain'
 import Drawer, { DrawerActions, useDrawerAction, useDrawerDraft, useWorkspaceDialogCopy } from './WorkspaceDrawer'
 import { EnquiryDetails, EnquirySummary, enquiryFormTypes, useEnquiryPresentation } from './WorkspaceEnquiries'
+import WorkspaceLeadSelector from './WorkspaceLeadSelector'
+import WorkspaceProposals from './WorkspaceProposals'
+import { amountInMinorUnits, departureLabel, eligibleDeparture, leadOptions, minorUnitsInput, pricingBases, remainingPlaces } from './lib/workspaceQuotes'
 
 const money = (minor = 0, currency = 'AUD') => new Intl.NumberFormat('en-AU', { style: 'currency', currency }).format(Number(minor) / 100)
 const date = (value) => value ? new Intl.DateTimeFormat('en-AU', {
   dateStyle: 'medium', ...(value.length === 10 ? { timeZone: 'UTC' } : {}),
 }).format(new Date(value)) : '—'
 const title = (value) => String(value || '').replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
-
-function amountInMinorUnits(value) {
-  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null
-  const [whole, fraction = ''] = value.split('.')
-  const minor = Number(BigInt(whole || '0') * 100n + BigInt(fraction.padEnd(2, '0')))
-  return Number.isSafeInteger(minor) ? minor : null
-}
-
-function occupiedPlaces(bookings, departureId) {
-  return bookings.filter((booking) => booking.departure_id === departureId && ['confirmed', 'completed'].includes(booking.status))
-    .reduce((total, booking) => total + booking.passenger_count, 0)
-}
 
 function requestIdFor(request, values) {
   const fingerprint = JSON.stringify(values)
@@ -33,16 +24,16 @@ function requestIdFor(request, values) {
 }
 
 const emptyData = {
-  products: [], departures: [], offers: [], customers: [], contacts: [], leads: [], enquiries: [], interactions: [], proposals: [],
+  products: [], departures: [], offers: [], customers: [], contacts: [], leads: [], enquiries: [], legacyEnquiries: [], interactions: [], proposals: [],
   bookings: [], passengers: [], finances: [], payments: [], refunds: [], priceSnapshots: [], agencies: [], commissions: [],
   consent: [], tags: [], marketingEligibility: [], campaigns: [], suppressions: [],
 }
 
-async function readRecords(table, columns) {
+async function readRecords(table, columns, isRpc = false) {
   const pageSize = 500
   const records = []
   for (let offset = 0; ; offset += pageSize) {
-    let query = supabase.from(table).select(columns)
+    let query = (isRpc ? supabase.rpc(table) : supabase.from(table)).select(columns)
     if (table === 'workspace_booking_financial_summary') query = query.order('booking_id')
     else if (table === 'crm_marketing_eligibility') query = query.order('contact_point_id')
     else query = query.order('id')
@@ -98,9 +89,10 @@ export default function WorkspaceV2() {
       ['contacts', 'crm_customer_contact_points', 'id, customer_id, kind, value, is_primary, active'],
       ['leads', 'crm_leads', 'id, customer_id, product_id, submission_id, departure_id, agency_partner_id, marketing_campaign_id, source, campaign, status, assigned_admin_id, follow_up_at, utm_source, utm_medium, utm_term, utm_content, referrer, created_at'],
       ['enquiries', 'workspace_form_submissions', 'id, reference, form_type, customer_id, product_id, received_at, submitted_name:payload->>fullName, submitted_email:payload->>email'],
+      ['legacyEnquiries', 'workspace_legacy_enquiry_identity', 'id, submitted_name, received_at', true],
       ['interactions', 'crm_interactions', 'id, customer_id, lead_id, interaction_type, occurred_at, summary, created_at'],
-      ['proposals', 'workspace_proposals', 'id, reference, lead_id, product_id, departure_id, offer_id, status, currency, quoted_price_minor, passenger_count, valid_until, notes, sent_at, accepted_at, created_at'],
-      ['bookings', 'workspace_bookings', 'id, reference, customer_id, lead_id, product_id, departure_id, agency_partner_id, accepted_proposal_id, status, currency, agreed_price_minor, passenger_count, booked_at, cancelled_at, cancellation_reason, created_at'],
+      ['proposals', 'workspace_proposals', 'id, reference, lead_id, product_id, departure_id, offer_id, status, currency, quoted_price_minor, passenger_count, valid_until, notes, sent_at, accepted_at, created_at, enquiry_product_id, alternative_product_reason, pricing_basis, price_per_passenger_minor, price_override_reason, offer_snapshot, departure_snapshot, revises_proposal_id, revision_reason'],
+      ['bookings', 'workspace_bookings', 'id, reference, customer_id, lead_id, product_id, departure_id, agency_partner_id, accepted_proposal_id, status, currency, agreed_price_minor, passenger_count, booked_at, cancelled_at, cancellation_reason, created_at, quoted_offer_snapshot'],
       ['passengers', 'workspace_booking_passengers', 'id, booking_id, customer_id, display_name, passenger_type, is_lead_passenger, created_at'],
       ['finances', 'workspace_booking_financial_summary', '*'],
       ['payments', 'workspace_payments', 'id, booking_id, reference, amount_minor, currency, status, payment_method, due_on, received_at, created_at, manual_transaction_reference'],
@@ -114,7 +106,7 @@ export default function WorkspaceV2() {
       ['campaigns', 'workspace_marketing_campaigns', 'id, code, name, channel, status, utm_source, utm_medium, utm_campaign, starts_at, ends_at, email_subject, email_body, created_at'],
       ['suppressions', 'crm_marketing_suppressions', 'id, contact_kind, normalized_value, reason, created_at, lifted_at'],
     ]
-    const results = await Promise.all(specs.map(([, table, columns]) => readRecords(table, columns)))
+    const results = await Promise.all(specs.map(([, table, columns, isRpc]) => readRecords(table, columns, isRpc)))
     const failed = results.find((result) => result.error)
     if (failed) setError(failed.error.message)
     else {
@@ -162,7 +154,7 @@ export default function WorkspaceV2() {
       {tab === 'leads' && <Leads data={data} search={search} open={setSelectedLeadId}/>}
       {tab === 'customers' && <Customers data={data} search={search} reload={load}/>}
       {tab === 'catalog' && <Catalog data={data} search={search} reload={load}/>}
-      {tab === 'proposals' && <Proposals data={data} search={search} reload={load}/>}
+      {tab === 'proposals' && <WorkspaceProposals data={data} search={search} reload={load} openBooking={setSelectedBookingId} Card={Card} Table={Table}/>}
       {tab === 'bookings' && <Bookings data={data} search={search} reload={load} open={setSelectedBookingId}/>}
       {tab === 'agencies' && <Agencies data={data} search={search} reload={load}/>}
       {tab === 'marketing' && <Marketing data={data} search={search} reload={load}/>}
@@ -503,7 +495,8 @@ function RecordEditor({ fields, record, table, reload, defaults = {}, transform 
 function Catalog({ data, search, reload }) {
   const [editing, setEditing] = useState(null)
   const productOptions = data.products.map((item) => [item.id, item.name])
-  const departureOptions = data.departures.map((item) => [item.id, item.code])
+  const departureName = (item) => departureLabel(item, byId(data.products, item?.product_id)?.name)
+  const departureOptions = data.departures.map((item) => [item.id, departureName(item)])
   const products = data.products.filter((item) => includes(search, item.code, item.name, item.category, item.status))
   const departures = data.departures.filter((item) => includes(search, item.code, byId(data.products, item.product_id)?.name, item.status))
   const offers = data.offers.filter((item) => includes(search, item.code, byId(data.departures, item.departure_id)?.code, item.pricing_basis, item.status))
@@ -522,15 +515,15 @@ function Catalog({ data, search, reload }) {
     offer: {
       table: 'workspace_offers', defaults: { status: 'draft', pricing_basis: 'per person, twin share', currency: 'AUD' },
       fields: [['code', 'Code', 'required'], ['departure_id', 'Departure', departureOptions],
-        ['price', 'Price', { type: 'number', min: 0, step: '0.01', required: true }], ['currency', 'Currency', 'required'],
-        ['pricing_basis', 'Pricing basis', 'required'], ['valid_from', 'Valid from', 'date'], ['valid_until', 'Valid until', 'date'],
+        ['price', 'Price', { type: 'number', min: 0, step: '0.01', required: true }], ['currency', 'Currency', ['AUD']],
+        ['pricing_basis', 'Pricing basis', pricingBases], ['valid_from', 'Valid from (UTC)', 'date'], ['valid_until', 'Valid until (UTC)', 'date'],
         ['status', 'Status', ['draft', 'active', 'expired', 'withdrawn']]],
     },
   }
   const editor = configurations[editing?.kind]
   const record = editing?.record
   const offerRecord = editing?.kind === 'offer' && record
-    ? { ...record, price: record.price_minor / 100, valid_from: record.valid_from?.slice(0, 10), valid_until: record.valid_until?.slice(0, 10) }
+    ? { ...record, price: minorUnitsInput(record.price_minor), valid_from: record.valid_from?.slice(0, 10), valid_until: record.valid_until?.slice(0, 10) }
     : record
 
   return <div className="space-y-6">
@@ -539,13 +532,13 @@ function Catalog({ data, search, reload }) {
       item.name, item.code, title(item.category), title(item.status), edit('product', item),
     ])}/>
     <Table heads={['Departure', 'Product', 'Dates', 'Available places', 'Status', '']} rows={departures.map((item) => {
-      const reserved = occupiedPlaces(data.bookings, item.id)
+      const remaining = remainingPlaces(item, data.bookings)
       return [item.code, byId(data.products, item.product_id)?.name, [date(item.starts_on), date(item.ends_on)].join(' – '),
-        item.capacity == null ? 'Not set' : Math.max(item.capacity - reserved, 0) + ' / ' + item.capacity,
+        remaining == null ? 'Not set' : remaining + ' / ' + item.capacity,
         title(item.status), edit('departure', item)]
     })}/>
     <Table heads={['Offer', 'Departure', 'Price', 'Basis', 'Status', '']} rows={offers.map((item) => [
-      item.code, byId(data.departures, item.departure_id)?.code, money(item.price_minor, item.currency), item.pricing_basis, title(item.status), edit('offer', item),
+      item.code, departureName(byId(data.departures, item.departure_id)), money(item.price_minor, item.currency), item.pricing_basis, title(item.status), edit('offer', item),
     ])}/>
     {editor && <Drawer title={(record ? 'Edit ' : 'Add ') + editing.kind} subtitle={record?.code} close={() => setEditing(null)}>
       <RecordEditor key={editing.kind + (record?.id || 'new')} record={offerRecord} {...editor}
@@ -553,32 +546,13 @@ function Catalog({ data, search, reload }) {
         transform={({ price, ...values }) => {
           const normalized = { ...values, code: values.code?.toLowerCase() }
           if (editing.kind !== 'offer') return normalized
-          const currency = normalized.currency?.toUpperCase()
-          if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Enter a three-letter currency code.')
-          return { ...normalized, currency, price_minor: Math.round(Number(price) * 100),
+          const amount = amountInMinorUnits(price)
+          if (amount === null) throw new Error('Enter a valid offer price.')
+          return { ...normalized, price_minor: amount,
             valid_until: normalized.valid_until ? normalized.valid_until + 'T23:59:59Z' : null }
         }}/>
     </Drawer>}
   </div>
-}
-
-function Proposals({ data, search, reload }) {
-  const [form, setForm] = useState({ lead_id: '', departure_id: '', offer_id: '', price: '', passenger_count: '1', valid_until: '', notes: '' })
-  const create = async (event) => {
-    event.preventDefault()
-    const lead = byId(data.leads, form.lead_id)
-    const { error } = await supabase.from('workspace_proposals').insert({ lead_id: form.lead_id, product_id: lead.product_id, departure_id: form.departure_id || lead.departure_id || null, offer_id: form.offer_id || null, status: 'draft', currency: 'AUD', quoted_price_minor: Math.round(Number(form.price) * 100), passenger_count: Number(form.passenger_count), valid_until: form.valid_until ? `${form.valid_until}T23:59:59Z` : null, notes: form.notes || null })
-    if (error) alert(error.message); else { setForm({ lead_id: '', departure_id: '', offer_id: '', price: '', passenger_count: '1', valid_until: '', notes: '' }); reload() }
-  }
-  const changeStatus = async (proposal, status) => {
-    const patch = { status }
-    if (status === 'sent') patch.sent_at = new Date().toISOString()
-    if (status === 'accepted') patch.accepted_at = new Date().toISOString()
-    const { error } = await supabase.from('workspace_proposals').update(patch).eq('id', proposal.id)
-    if (error) alert(error.message); else reload()
-  }
-  const rows = data.proposals.filter((item)=>includes(search,item.reference,byId(data.customers,byId(data.leads,item.lead_id)?.customer_id)?.display_name,byId(data.products,item.product_id)?.name,item.status))
-  return <div className="space-y-6"><Card><h2 className="text-xl font-semibold">Create proposal</h2><form onSubmit={create} className="mt-4 grid gap-3 md:grid-cols-3"><select required className="field" value={form.lead_id} onChange={(e)=>setForm({...form,lead_id:e.target.value})}><option value="">Lead</option>{data.leads.filter((item)=>!['booked','lost'].includes(item.status)).map((item)=><option key={item.id} value={item.id}>{byId(data.customers,item.customer_id)?.display_name} — {byId(data.products,item.product_id)?.name}</option>)}</select><select className="field" value={form.departure_id} onChange={(e)=>setForm({...form,departure_id:e.target.value,offer_id:''})}><option value="">Lead/default departure</option>{data.departures.map((item)=><option key={item.id} value={item.id}>{item.code}</option>)}</select><select className="field" value={form.offer_id} onChange={(e)=>setForm({...form,offer_id:e.target.value})}><option value="">No linked offer</option>{data.offers.filter((item)=>!form.departure_id||item.departure_id===form.departure_id).map((item)=><option key={item.id} value={item.id}>{item.code} — {money(item.price_minor,item.currency)}</option>)}</select><input required min="0" step="0.01" type="number" className="field" placeholder="Quoted price AUD" value={form.price} onChange={(e)=>setForm({...form,price:e.target.value})}/><input required min="1" max="99" type="number" className="field" aria-label="Proposal passenger count" value={form.passenger_count} onChange={(e)=>setForm({...form,passenger_count:e.target.value})}/><input type="date" className="field" aria-label="Proposal valid until" value={form.valid_until} onChange={(e)=>setForm({...form,valid_until:e.target.value})}/><input className="field md:col-span-2" placeholder="Internal notes" value={form.notes} onChange={(e)=>setForm({...form,notes:e.target.value})}/><button className="gold-button justify-center">Create proposal</button></form></Card><Table heads={['Reference','Customer','Product','Quote','Passengers','Status','Action']} rows={rows.map((item)=>[item.reference,byId(data.customers,byId(data.leads,item.lead_id)?.customer_id)?.display_name,byId(data.products,item.product_id)?.name,money(item.quoted_price_minor,item.currency),item.passenger_count,title(item.status),item.status==='draft'?<button className="table-action" onClick={()=>changeStatus(item,'sent')}>Mark sent</button>:item.status==='sent'?<button className="table-action" onClick={()=>changeStatus(item,'accepted')}>Accept</button>:'—'])}/></div>
 }
 
 function Bookings({ data, search, reload, open }) {
@@ -599,7 +573,7 @@ function Bookings({ data, search, reload, open }) {
   }
   const available = data.leads.filter((lead) => lead.status !== 'lost' && !data.bookings.some((booking) => booking.lead_id === lead.id && booking.status !== 'cancelled'))
   const rows = data.bookings.filter((booking) => includes(search, booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name))
-  return <div className="space-y-6"><Card><h2 className="text-xl font-semibold">Create provisional booking</h2><form onSubmit={create} className="mt-4 grid gap-3 md:grid-cols-4"><select required className="field" value={form.leadId} onChange={(e) => setForm({...form, leadId:e.target.value})}><option value="">Select lead</option>{available.map((lead) => <option key={lead.id} value={lead.id}>{byId(data.customers, lead.customer_id)?.display_name} — {byId(data.products, lead.product_id)?.name}</option>)}</select><input required min="0" step="0.01" type="number" className="field" placeholder="Agreed price AUD" value={form.price} onChange={(e) => setForm({...form, price:e.target.value})}/><input required min="1" max="99" type="number" className="field" value={form.passengers} onChange={(e) => setForm({...form, passengers:e.target.value})}/><button className="gold-button justify-center">Create booking</button></form></Card><Table heads={['Reference', 'Customer', 'Product', 'Status', 'Agreed', 'Received', 'Outstanding', '']} rows={rows.map((booking) => { const finance=data.finances.find((item)=>item.booking_id===booking.id); return [booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name, title(booking.status), money(booking.agreed_price_minor, booking.currency), money(finance?.net_received_minor, booking.currency), money(finance?.outstanding_minor, booking.currency), <button onClick={()=>open(booking.id)} className="table-action">Manage</button>] })}/></div>
+  return <div className="space-y-6"><Card><h2 className="text-xl font-semibold">Create provisional booking</h2><form onSubmit={create} className="mt-4 grid gap-3 md:grid-cols-4"><WorkspaceLeadSelector options={leadOptions(data, available)} value={form.leadId} onChange={(leadId) => setForm({ ...form, leadId })}/><input required min="0" step="0.01" type="number" className="field" placeholder="Agreed price AUD" value={form.price} onChange={(e) => setForm({...form, price:e.target.value})}/><input required min="1" max="99" type="number" className="field" value={form.passengers} onChange={(e) => setForm({...form, passengers:e.target.value})}/><button className="gold-button justify-center">Create booking</button></form></Card><Table heads={['Reference', 'Customer', 'Product', 'Status', 'Agreed', 'Received', 'Outstanding', '']} rows={rows.map((booking) => { const finance=data.finances.find((item)=>item.booking_id===booking.id); return [booking.reference, byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name, title(booking.status), money(booking.agreed_price_minor, booking.currency), money(finance?.net_received_minor, booking.currency), money(finance?.outstanding_minor, booking.currency), <button onClick={()=>open(booking.id)} className="table-action">Manage</button>] })}/></div>
 }
 
 function Agencies({ data, search, reload }) {
@@ -836,15 +810,22 @@ function BookingPanelContent({ booking, data, reload }) {
   const bookingRefunds=data.refunds.filter((item)=>item.booking_id===booking.id)
   const passengers=data.passengers.filter((item)=>item.booking_id===booking.id)
   const departure = byId(data.departures, booking.departure_id)
+  const product = byId(data.products, booking.product_id)
+  const acceptedProposal = byId(data.proposals, booking.accepted_proposal_id)
+  const matchesQuote = !acceptedProposal || (acceptedProposal.departure_snapshot &&
+    acceptedProposal.departure_snapshot.starts_on === departure?.starts_on &&
+    acceptedProposal.departure_snapshot.ends_on === departure?.ends_on)
   const departureOptions = data.departures.filter((item) => item.product_id === booking.product_id &&
-    (item.id === booking.departure_id || ['open', 'planning'].includes(item.status)))
-  const today = new Date().toISOString().slice(0, 10)
-  const hasSeats = departure?.status === 'open' && (!departure.starts_on || departure.starts_on >= today) && departure.capacity != null &&
-    departure.capacity - occupiedPlaces(data.bookings, departure.id) >= booking.passenger_count
+    (item.id === booking.departure_id || eligibleDeparture(item, booking.passenger_count, data.bookings)))
+  const hasSeats = departure?.status === 'open' && product?.status === 'active' &&
+    eligibleDeparture(departure, booking.passenger_count, data.bookings)
   const canCollect = booking.status !== 'cancelled' && booking.currency === 'AUD'
   return <>
-    <p className="mb-4 text-sm">{[byId(data.customers, booking.customer_id)?.display_name, byId(data.products, booking.product_id)?.name,
-      byId(data.departures, booking.departure_id)?.code, byId(data.agencies, booking.agency_partner_id)?.legal_name].filter(Boolean).join(' · ')}</p>
+    <p className="mb-4 text-sm">{[byId(data.customers, booking.customer_id)?.display_name,
+      departure ? departureLabel(departure, product?.name) : product?.name,
+      byId(data.agencies, booking.agency_partner_id)?.legal_name].filter(Boolean).join(' · ')}</p>
+    {acceptedProposal && <p className="mb-4 text-sm">Accepted proposal {acceptedProposal.reference}
+      {booking.quoted_offer_snapshot && ` · Offer ${booking.quoted_offer_snapshot.code} · ${booking.quoted_offer_snapshot.pricing_basis}`}</p>}
     <div className="grid grid-cols-2 gap-3"><Metric label="Net received" value={money(finance?.net_received_minor,booking.currency)}/><Metric label="Outstanding" value={money(finance?.outstanding_minor,booking.currency)}/></div>
     <History title="Price history" rows={data.priceSnapshots.filter((item) => item.booking_id === booking.id).sort((a,b) => b.created_at.localeCompare(a.created_at))
       .map((item) => `${date(item.created_at)} · ${money(item.agreed_price_minor,item.currency)} · ${title(item.source)}`)}/>
@@ -852,17 +833,18 @@ function BookingPanelContent({ booking, data, reload }) {
     <div className="mt-3 space-y-2">{passengers.map((item)=><div key={item.id} className="rounded-xl bg-[#f7f5ef] p-3 text-sm">{item.display_name}{item.is_lead_passenger?' · Lead passenger':''}</div>)}</div>
     {['draft','provisional'].includes(booking.status) && <>
       {passengers.length<booking.passenger_count&&<div className="mt-3 grid gap-2"><input className="field" placeholder="Passenger name" value={passenger} onChange={(e)=>setPassenger(e.target.value)}/><DrawerActions><button type="button" onClick={addPassenger} className="gold-button">Add</button></DrawerActions></div>}
-      <label className="mt-4 block text-sm">Departure
+      {!acceptedProposal && <><label className="mt-4 block text-sm">Departure
         <select className="field mt-1" value={departureId} onChange={(event) => setDepartureId(event.target.value)}>
           <option value="">Select departure</option>
-          {departureOptions.map((item) => <option key={item.id} value={item.id}>{item.code} · {title(item.status)}</option>)}
+          {departureOptions.map((item) => <option key={item.id} value={item.id}>{departureLabel(item, product?.name)} · {title(item.status)}</option>)}
         </select>
       </label>
       {departureId && departureId !== booking.departure_id &&
-        <DrawerActions><button type="button" className="table-action" onClick={assignDeparture}>Save departure</button></DrawerActions>}
+        <DrawerActions><button type="button" className="table-action" onClick={assignDeparture}>Save departure</button></DrawerActions>}</>}
+      {!matchesQuote && <p className="mt-2 text-sm">Review the accepted proposal before confirmation. Its departure dates are missing or have changed.</p>}
       {!hasSeats && <p className="mt-2 text-sm">Confirmation requires an open departure with enough available places and a start date that has not passed.</p>}
       {canNotify && <label className="mt-4 flex gap-2 text-sm"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)}/>Queue confirmation email</label>}
-      <DrawerActions className="mt-4"><button type="button" onClick={confirmBooking} disabled={!hasSeats || departureId !== booking.departure_id || !canConfirmBooking({status:booking.status,expectedPassengers:booking.passenger_count,actualPassengers:passengers.length})} className="gold-button">Confirm booking</button></DrawerActions>
+      <DrawerActions className="mt-4"><button type="button" onClick={confirmBooking} disabled={!hasSeats || !matchesQuote || departureId !== booking.departure_id || !canConfirmBooking({status:booking.status,expectedPassengers:booking.passenger_count,actualPassengers:passengers.length})} className="gold-button">Confirm booking</button></DrawerActions>
     </>}
     <h3 className="mt-7 font-semibold">Manual payment</h3>
     {canCollect && <form onSubmit={pay} className="mt-3 grid gap-3">

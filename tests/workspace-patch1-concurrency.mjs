@@ -7,7 +7,7 @@ const dsn = new URL(process.env.PATCH1_TEST_DSN ?? 'postgresql://postgres@127.0.
 const psql = process.env.PATCH1_TEST_PSQL ?? 'psql'
 assert.equal(dsn.protocol, 'postgresql:')
 assert.equal(dsn.hostname, '127.0.0.1')
-assert.match(dsn.pathname, /^\/patch1[a-z0-9_]*$/)
+assert.match(dsn.pathname, /^\/patch[12][a-z0-9_]*$/)
 assert.equal(dsn.search, '', 'Use a dedicated loopback scratch database without connection overrides')
 
 const token = randomUUID().replaceAll('-', '')
@@ -53,7 +53,7 @@ async function waitFor(check, failure) {
   assert.fail(failure)
 }
 
-async function expectOneCommit({ role, first, second, rejection }) {
+async function compete({ role, first, second, rejection }) {
   const firstSession = openSession()
   let secondSession
   const clientName = `patch1-${randomUUID()}`
@@ -74,8 +74,15 @@ async function expectOneCommit({ role, first, second, rejection }) {
     firstSession.child.stdin.end('commit;\n')
     const results = await Promise.all([firstSession.finished, secondSession.finished])
     assert.equal(results[0].code, 0, results[0].errors)
-    assert.notEqual(results[1].code, 0, 'The competing transaction unexpectedly committed')
-    assert.ok(results[1].errors.includes(rejection), results[1].errors)
+    if (rejection) {
+      assert.notEqual(results[1].code, 0, 'The competing transaction unexpectedly committed')
+      assert.ok(results[1].errors.includes(rejection), results[1].errors)
+    } else {
+      assert.equal(results[1].code, 0, results[1].errors)
+      const firstId = results[0].output.replace('PATCH1_FIRST_READY', '').trim()
+      assert.match(firstId, /^[\da-f-]{36}$/)
+      assert.equal(results[1].output.trim(), firstId)
+    }
   } finally {
     for (const session of [firstSession, secondSession]) {
       if (session?.child.exitCode === null) session.child.kill()
@@ -91,8 +98,8 @@ const [bookingA, bookingB] = (await query(`
   insert into public.crm_customers(id,display_name) values ('${customer}','Synthetic race fixture');
   insert into public.workspace_products(id,code,name,category)
   values ('${product}','patch1-${token}','Synthetic race product','custom');
-  insert into public.workspace_departures(id,product_id,code,starts_on,capacity,status)
-  values ('${departure}','${product}','patch1-${token}',current_date + 30,1,'open');
+  insert into public.workspace_departures(id,product_id,code,starts_on,ends_on,capacity,status)
+  values ('${departure}','${product}','patch1-${token}',current_date + 30,current_date + 35,1,'open');
   insert into public.crm_leads(id,customer_id,product_id,departure_id) values
   ('${leadA}','${customer}','${product}','${departure}'), ('${leadB}','${customer}','${product}','${departure}');
   ${adminRole}
@@ -101,7 +108,7 @@ const [bookingA, bookingB] = (await query(`
   commit;
 `)).split(/\s+/)
 
-await expectOneCommit({
+await compete({
   role: adminRole,
   first: `select public.workspace_confirm_booking('${bookingA}')`,
   second: `select public.workspace_confirm_booking('${bookingB}')`,
@@ -118,7 +125,7 @@ await query(`
     p_confirm_received=>true,p_transaction_reference=>'${token}-txn')).id;
   commit;
 `)
-await expectOneCommit({
+await compete({
   role: adminRole,
   first: `select public.workspace_record_refund('${bookingA}','${token}-r1',6000,'Synthetic request')`,
   second: `select public.workspace_record_refund('${bookingA}','${token}-r2',6000,'Synthetic request')`,
@@ -138,7 +145,7 @@ function intake(index) {
 }
 
 await query(`begin; ${serviceRole}\n${[1, 2, 3, 4].map(intake).join(';\n')}; commit;`)
-await expectOneCommit({
+await compete({
   role: serviceRole,
   first: intake(5),
   second: intake(6),
@@ -146,3 +153,31 @@ await expectOneCommit({
 })
 assert.equal(await query(`select count(*) from public.workspace_form_submissions where ip_hash = '${token}';`), '5')
 console.log('PASS concurrent intake on one IP enforces the five-submission limit')
+
+if (dsn.pathname.startsWith('/patch2')) {
+  const quoteLead = randomUUID()
+  const quoteDeparture = randomUUID()
+  const proposal = await query(`
+    begin;
+    insert into public.workspace_departures(id,product_id,code,starts_on,ends_on,capacity,status)
+    values ('${quoteDeparture}','${product}','patch2-${token}',current_date+30,current_date+35,2,'open');
+    insert into public.crm_leads(id,customer_id,product_id,departure_id)
+    values ('${quoteLead}','${customer}','${product}','${quoteDeparture}');
+    ${adminRole}
+    select (public.workspace_create_proposal('${quoteLead}','${product}','${quoteDeparture}',2,
+      current_date+7,'per booking',gen_random_uuid(),p_quote_price_minor=>90000)).id;
+    commit;
+  `)
+  await query(`begin; ${adminRole}
+    select (public.workspace_change_proposal_status('${proposal}','sent')).id; commit;`)
+  const accept = `select (public.workspace_change_proposal_status('${proposal}','accepted')).id`
+  await compete({ role: adminRole, first: accept, second: accept })
+  assert.equal(await query(`select count(*) from public.workspace_audit_log where table_name='workspace_proposals'
+    and record_id='${proposal}' and after_state->>'status'='accepted';`), '1')
+  console.log('PASS concurrent proposal acceptance records one transition')
+  const convert = `select (public.workspace_convert_accepted_proposal('${proposal}')).id`
+  await compete({ role: adminRole, first: convert, second: convert })
+  assert.equal(await query(`select count(*)::text || ':' || min(status) from public.workspace_bookings
+    where accepted_proposal_id='${proposal}';`), '1:provisional')
+  console.log('PASS concurrent accepted-proposal conversion creates one provisional booking')
+}
