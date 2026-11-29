@@ -84,4 +84,5 @@ test('report counts distinct enquiries and bookings and reconciles ledger by cur
   assert.equal(result.campaigns[0].rate, '100.0%')
   assert.equal(result.campaigns[0].accepted, 1)
   assert.equal(conversionRate(0, 0), '—')
+  assert.equal(showMoneyTotals(new Map([['JPY', 1234n], ['KWD', 1234n]])), 'JPY 1,234 · KWD 1.234')
 })

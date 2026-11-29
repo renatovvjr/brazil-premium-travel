@@ -20,7 +20,7 @@ export default function WorkspaceReporting({ data, Card, Table }) {
       {[...report.counts, ...report.values.map(([label, totals]) => [label, showMoneyTotals(totals)])].map(([label, value]) =>
         <Card key={label}><p className="eyebrow">{label}</p><p className="mt-3 text-xl font-semibold">{value}</p></Card>)}
     </div>
-    <div className="grid gap-6 xl:grid-cols-[1fr_3fr]">
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
       <Card><h2 className="mb-3 text-xl font-semibold">Acquisition sources</h2>
         <Table heads={['Source', 'Enquiries']} rows={report.sources}/></Card>
       <Card><h2 className="text-xl font-semibold">Campaign performance</h2>

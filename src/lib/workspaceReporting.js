@@ -15,8 +15,12 @@ export function moneyByCurrency(rows, field, sign = 1n, totals = new Map()) {
 
 export function showMoneyTotals(totals) {
   return [...totals].sort(([left], [right]) => left.localeCompare(right)).map(([currency, value]) => {
+    if (!/^[A-Z]{3}$/.test(currency)) return `${currency} ${value.toLocaleString('en-AU')} minor units`
     const magnitude = value < 0n ? -value : value
-    return `${currency} ${value < 0n ? '−' : ''}${(magnitude / 100n).toLocaleString('en-AU')}.${String(magnitude % 100n).padStart(2, '0')}`
+    const decimals = new Intl.NumberFormat('en-AU', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits
+    const divisor = 10n ** BigInt(decimals)
+    const fraction = decimals ? `.${String(magnitude % divisor).padStart(decimals, '0')}` : ''
+    return `${currency} ${value < 0n ? '−' : ''}${(magnitude / divisor).toLocaleString('en-AU')}${fraction}`
   }).join(' · ') || '—'
 }
 

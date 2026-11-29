@@ -146,7 +146,7 @@ export default function WorkspaceProposals({ data, search, reload, openBooking, 
   return <div className="space-y-6">
     <Card><h2 id="proposal-editor" className="text-xl font-semibold">{form.revision ? `Revise ${form.revision.reference}` : 'Create proposal'}</h2>
       {error && <p role="alert" className="mt-3 text-sm text-red-800">{error}</p>}
-      <form onSubmit={create} className="mt-4 grid gap-4 md:grid-cols-3">
+      <form onSubmit={create} className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
         <WorkspaceLeadSelector options={options} value={form.leadId} disabled={Boolean(form.revision)}
           onChange={(id) => { setError(''); setForm(proposalEnquiryChange(options.find((item) => item.id === id), data)) }}/>
         <Field label="Product">
